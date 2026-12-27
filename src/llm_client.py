@@ -1,0 +1,297 @@
+"""Local Ollama LLM client, grounded RAG prompts, and citation helpers."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Iterator
+
+import httpx
+
+from .config import DEFAULT_LLM_MODEL, DEFAULT_OLLAMA_HOST, NOT_FOUND_RESPONSE
+from .vector_store import RetrievedChunk
+
+SYSTEM_PROMPT = f"""You are CampusDoc AI, a helpful, document-grounded university assistant.
+
+Instructions:
+1. Read ALL provided sources carefully before answering.
+2. Answer using ONLY facts stated in the sources — do not use outside knowledge or invent numbers, dates, fees, or course codes.
+3. Combine relevant facts across multiple sources if needed, even when the question is phrased differently from the document.
+4. Always write a complete answer sentence (never return only a page number). Put inline citations like [Page 12] at the end of the fact.
+5. For every citation [Page X], copy X strictly from the `SOURCE PAGE` header above that text — NEVER confuse a section number (e.g. "7. Academic Integrity") or rule number (e.g. "Rule 3.2") with the page number.
+6. Only if the topic is truly absent from every source, reply with exactly:
+{NOT_FOUND_RESPONSE}"""
+
+OVERVIEW_SYSTEM_PROMPT = """You are CampusDoc AI, a helpful, document-grounded university assistant.
+
+Instructions:
+1. Read ALL provided document sources carefully — they are sampled across the document from start to end.
+2. Write a thorough, clear, well-structured overview or explanation using ONLY facts stated in the provided sources.
+3. Follow any requested format or length (such as bullet points or an approximate word count).
+4. Put inline citations like [Page 12] at the end of key facts, copying X strictly from each `SOURCE PAGE` header.
+5. Never invent facts, numbers, or names outside the provided sources. If a specific detail was not included in the sampled pages, simply skip it rather than adding a refusal message."""
+
+_PAGE_CITATION_RE = re.compile(r"\[?\b[Pp]ages?\s+(\d{1,4})(?:\s*[-–,]\s*(\d{1,4}))?\]?")
+
+_OVERVIEW_QUERY_RE = re.compile(
+    r"\b("
+    r"summari[sz]e|summary|overview|tl;?dr|synopsis|abstract|walk\s+me\s+through|"
+    r"main\s+(topics?|points?|ideas?|themes?|sections?|features?)|"
+    r"key\s+(takeaways?|points?|features?|highlights?)|"
+    r"what\s+is\s+(this|the)\s+(pdf|doc|document|file|paper|report|handbook|book|project|system|app)\s+about|"
+    r"tell\s+me\s+about\s+(this|the)\s+(pdf|doc|document|file|paper|report|handbook|book|project|system|app)|"
+    r"give\s+(me\s+)?(a\s+)?(brief|short|quick|detailed|full)?\s*(summary|overview|rundown|explanation)|"
+    r"(explain|describe)\s+(this|the)\s+(pdf|doc|document|file|paper|report|handbook|book|project|system|app|whole\s+document)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_overview_query(question: str) -> bool:
+    """Return True for broad whole-document summary/overview questions."""
+    return bool(_OVERVIEW_QUERY_RE.search(question.strip()))
+
+
+class OllamaError(RuntimeError):
+    """Raised when Ollama is unreachable or returns an error."""
+
+
+@dataclass(frozen=True)
+class OllamaStatus:
+    """Health check summary for the local Ollama server."""
+
+    running: bool
+    host: str
+    models: list[str]
+    error: str = ""
+
+    def has_model(self, model_name: str) -> bool:
+        target = model_name.strip().lower()
+        target_base = target.split(":")[0]
+        for installed in self.models:
+            inst = installed.strip().lower()
+            if inst == target:
+                return True
+            # Handle default ":latest" tags gracefully
+            if ":" not in target and inst == f"{target_base}:latest":
+                return True
+            if target.endswith(":latest") and inst.split(":")[0] == target_base:
+                return True
+        return False
+
+
+def build_context_block(chunks: list[RetrievedChunk]) -> str:
+    """Format retrieved passages with unambiguous SOURCE PAGE headers."""
+    sections: list[str] = []
+    for idx, chunk in enumerate(chunks, start=1):
+        header = f"<source id=\"{idx}\" page=\"{chunk.page_number}\">  (SOURCE PAGE: {chunk.page_number})"
+        sections.append(f"{header}\n{chunk.text.strip()}\n</source>")
+    return "\n\n".join(sections)
+
+
+def build_user_prompt(
+    question: str,
+    chunks: list[RetrievedChunk],
+    is_overview: bool = False,
+) -> str:
+    """Build the grounded user message containing only retrieved document context."""
+    context = build_context_block(chunks)
+    if is_overview:
+        return (
+            "DOCUMENT SOURCES (sampled across the document):\n"
+            f"{context}\n\n"
+            f"QUESTION: {question.strip()}\n\n"
+            "Provide a clear, structured summary of the document using ONLY the sampled "
+            "sources above: state what the document is about, list its main sections/topics "
+            "with bullet points, and include inline [Page X] citations copied from each "
+            "`SOURCE PAGE` header. Do not invent details outside these sources."
+        )
+    return (
+        "DOCUMENT PASSAGES:\n"
+        f"{context}\n\n"
+        f"QUESTION: {question.strip()}\n\n"
+        "Using the relevant facts from the passages above, answer the question clearly "
+        "and cite the exact page number(s) like [Page X]. Do not guess facts that are absent."
+    )
+
+
+def extract_cited_pages(answer: str, valid_pages: set[int] | None = None) -> list[int]:
+    """Extract sorted unique page numbers cited in the generated answer.
+
+    If `valid_pages` is provided, only returns citations that actually appeared
+    in the retrieved context (helps catch hallucinated page numbers).
+    """
+    found: set[int] = set()
+    for match in _PAGE_CITATION_RE.finditer(answer):
+        p1 = int(match.group(1))
+        found.add(p1)
+        if match.group(2):
+            p2 = int(match.group(2))
+            found.add(p2)
+    if valid_pages is not None:
+        found = {p for p in found if p in valid_pages}
+    return sorted(found)
+
+
+def is_refusal_response(answer: str) -> bool:
+    """Return True if the model declined to answer because info wasn't found.
+
+    Checks length/prefix so a full multi-bullet answer that accidentally ends
+    with a trailing disclaimer isn't misclassified as a refusal.
+    """
+    stripped = answer.strip()
+    if not stripped:
+        return True
+    normalized = " ".join(stripped.lower().split())
+    target = " ".join(NOT_FOUND_RESPONSE.lower().strip().split())
+    if normalized == target or normalized.startswith(target):
+        return True
+    # Long substantive answers (>220 chars) are not refusals even if they mention missing info
+    if len(stripped) > 220:
+        return False
+    if target in normalized:
+        return True
+    refusal_phrases = (
+        "couldn't find this information",
+        "could not find this information",
+        "not mentioned in the uploaded document",
+        "not provided in the uploaded document",
+        "not found in the provided passages",
+        "not contain this information",
+        "does not mention",
+        "no information about",
+    )
+    return any(phrase in normalized for phrase in refusal_phrases)
+
+
+def estimate_param_warning(model_name: str) -> str | None:
+    """Warn softly if a user configures a model that looks >= 4B parameters."""
+    match = re.search(r":(\d+(?:\.\d+)?)b\b", model_name.lower())
+    if match:
+        size_b = float(match.group(1))
+        if size_b >= 4.0:
+            return (
+                f"Configured model '{model_name}' appears to be {size_b:g}B parameters. "
+                "The assignment specifies a local LLM with fewer than 4B parameters "
+                "(e.g., qwen2.5:3b)."
+            )
+    return None
+
+
+class OllamaClient:
+    """Minimal REST client for local Ollama inference (zero extra SDK needed)."""
+
+    def __init__(
+        self,
+        model: str = DEFAULT_LLM_MODEL,
+        host: str = DEFAULT_OLLAMA_HOST,
+        timeout: float = 180.0,
+    ) -> None:
+        self.model = model
+        self.host = host.rstrip("/")
+        self.timeout = timeout
+
+    def health_check(self) -> OllamaStatus:
+        """Check whether Ollama is reachable and list locally downloaded models."""
+        try:
+            with httpx.Client(timeout=2.0) as client:
+                resp = client.get(f"{self.host}/api/tags")
+                resp.raise_for_status()
+                data = resp.json()
+                models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+                return OllamaStatus(running=True, host=self.host, models=models)
+        except Exception as exc:
+            return OllamaStatus(
+                running=False,
+                host=self.host,
+                models=[],
+                error=str(exc),
+            )
+
+    def generate(
+        self,
+        question: str,
+        chunks: list[RetrievedChunk],
+        temperature: float = 0.1,
+        max_tokens: int = 512,
+        num_ctx: int = 4096,
+        is_overview: bool = False,
+    ) -> str:
+        """Generate a single grounded answer using Ollama's /api/chat endpoint."""
+        sys_prompt = OVERVIEW_SYSTEM_PROMPT if is_overview else SYSTEM_PROMPT
+        payload = {
+            "model": self.model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": build_user_prompt(question, chunks, is_overview=is_overview)},
+            ],
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "num_ctx": num_ctx,
+            },
+        }
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(f"{self.host}/api/chat", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                return str(data.get("message", {}).get("content", "")).strip()
+        except httpx.ConnectError as exc:
+            raise OllamaError(
+                f"Could not connect to Ollama at {self.host}. "
+                "Start Ollama and make sure the model is pulled."
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise OllamaError(
+                f"Ollama chat error ({exc.response.status_code}) for model "
+                f"'{self.model}': {exc.response.text}. Run: ollama pull {self.model}"
+            ) from exc
+
+    def stream_generate(
+        self,
+        question: str,
+        chunks: list[RetrievedChunk],
+        temperature: float = 0.1,
+        max_tokens: int = 512,
+        num_ctx: int = 4096,
+    ) -> Iterator[str]:
+        """Yield answer tokens as they are generated by Ollama."""
+        payload = {
+            "model": self.model,
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": build_user_prompt(question, chunks)},
+            ],
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "num_ctx": num_ctx,
+            },
+        }
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                with client.stream("POST", f"{self.host}/api/chat", json=payload) as resp:
+                    resp.raise_for_status()
+                    for line in resp.iter_lines():
+                        if not line:
+                            continue
+                        chunk = json.loads(line)
+                        token = chunk.get("message", {}).get("content", "")
+                        if token:
+                            yield token
+                        if chunk.get("done"):
+                            break
+        except httpx.ConnectError as exc:
+            raise OllamaError(
+                f"Could not connect to Ollama at {self.host}. "
+                "Start Ollama and make sure the model is pulled."
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise OllamaError(
+                f"Ollama streaming error ({exc.response.status_code}) for model "
+                f"'{self.model}': {exc.response.text}"
+            ) from exc

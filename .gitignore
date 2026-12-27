@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Personal prep & assignment notes (keep off GitHub)
+# Note: sample_docs/ is intentionally kept tracked for demos & tests
+docs/
+
+# Local data & vector database (privacy-first: keep uploaded PDFs local)
+data/chroma_db/
+data/uploads/
+*.sqlite3
+
+# Evaluation outputs (keep templates tracked, ignore temporary runs if desired)
+eval/results/*.tmp
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env

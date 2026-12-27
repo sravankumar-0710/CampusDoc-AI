@@ -1,0 +1,163 @@
+# 🎓 CampusDoc AI
+
+**A private, 100% local AI document assistant for university PDFs — built with Retrieval-Augmented Generation (RAG), exact page citations, and anti-hallucination guardrails.**
+
+Everything runs on your own machine (no OpenAI/cloud APIs, no documents leaving your laptop).
+
+---
+
+## ✨ Features
+
+- **100% Local & Private**: Powered by **Ollama** running **`qwen2.5:3b`** (`<4B` parameters) and **`nomic-embed-text`** embeddings locally.
+- **Exact Page Citations**: Uses **PyMuPDF** with page-preserving chunking so every retrieved passage maps cleanly to one exact PDF page number.
+- **Hybrid Retrieval (Vector + BM25)**: Combines **ChromaDB** cosine similarity (semantic meaning) with pure-Python **Okapi BM25** (exact course codes like `CS201`, rule numbers like `Rule 3.2`).
+- **Anti-Hallucination Guardrails**:
+  - Configurable **relevance gate** refuses to call the LLM if no retrieved passage is close enough.
+  - Strict grounded prompt forces the exact fallback: *"I couldn't find this information in the uploaded document."*
+  - **Citation audit** flags any page number mentioned by the LLM that wasn't actually in the retrieved context.
+- **Persistent Local Cache**: Indexed PDFs are fingerprinted by SHA-256 hash so re-loading the same document is instant.
+- **Built-in Telemetry & Evaluation**: Tracks retrieval time, LLM time, total latency, and process RAM (`psutil`) in both the Streamlit UI and `eval/evaluate.py` (with A/B comparison via `eval/compare_runs.py`).
+
+---
+
+## 🧱 Architecture
+
+```
+PDF Upload (40+ pages)
+   │
+   ▼
+PyMuPDF (src/pdf_processor.py) ──► Clean text + preserve exact 1-indexed pages + scan check
+   │
+   ▼
+Page-Preserving Chunker (src/chunker.py) ──► Overlapping paragraph/sentence chunks
+   │
+   ▼
+Ollama nomic-embed-text + ChromaDB (src/vector_store.py) ──► Persistent local vector cache
+   │
+   ▼
+Hybrid Retriever (Vector + BM25 in src/bm25.py) ──► Top-k ranked passages with scores
+   │
+   ▼
+Relevance Gate (src/rag_pipeline.py) ──► If below threshold → immediate grounded refusal
+   │
+   ▼
+Ollama qwen2.5:3b (src/llm_client.py) ──► Strict prompt + [Page X] citation audit
+   │
+   ▼
+Streamlit UI (app.py) ──► Answer + cited page badges + expandable source quotes + metrics
+```
+
+---
+
+## 🚀 Quickstart (Windows)
+
+Your machine check detected **Python 3.11** and an **NVIDIA GeForce RTX 2050 (4 GB VRAM)** — ideal for `qwen2.5:3b` + `nomic-embed-text`.
+
+### Option A: Automated helper
+```powershell
+.\setup.ps1
+```
+
+### Option B: Manual steps
+```powershell
+# 1. Install Python dependencies
+pip install -r requirements.txt
+
+# 2. Install Ollama (if not already installed)
+winget install --id Ollama.Ollama -e
+
+# 3. Pull local models (LLM is <4B parameters)
+ollama pull qwen2.5:3b
+ollama pull nomic-embed-text
+
+# 4. (Optional) Generate a 44-page sample university handbook for instant testing
+python -m src.sample_pdf
+
+# 5. Launch the web UI
+streamlit run app.py
+```
+
+---
+
+## 📊 Evaluation (25 Questions + A/B Comparison)
+
+A starter 25-question benchmark (**10 easy, 10 hard, 5 unanswerable**) is provided at `eval/questions_sample.json` for the sample 44-page handbook. For your official submission, replace or duplicate it with questions tied to your real public 40+ page university PDF.
+
+Run **two experiments differing in one component** (e.g., pure vector search vs hybrid vector + BM25):
+
+```powershell
+# Run A (Baseline): Vector-only retrieval without relevance gate
+python -m eval.evaluate `
+  --pdf sample_docs/AI_DS_Academic_Handbook_Sample.pdf `
+  --questions eval/questions_sample.json `
+  --run-name baseline_vector `
+  --retrieval-mode vector `
+  --no-gate
+
+# Run B (Improved): Hybrid (Vector + BM25) retrieval with relevance gate
+python -m eval.evaluate `
+  --pdf sample_docs/AI_DS_Academic_Handbook_Sample.pdf `
+  --questions eval/questions_sample.json `
+  --run-name improved_hybrid `
+  --retrieval-mode hybrid
+
+# Compare both runs side-by-side and generate a markdown report
+python -m eval.compare_runs `
+  eval/results/baseline_vector_summary.json `
+  eval/results/improved_hybrid_summary.json `
+  --out eval/results/comparison_report.md
+```
+
+Metrics recorded automatically in `eval/results/`:
+- Overall, Easy, and Hard accuracy (keyword recall >= 60% & not refused)
+- Unanswerable refusal rate
+- Retrieval hit rate `@top_k`
+- **Hallucination rate** (answering unanswerables OR citing non-retrieved page numbers)
+- Mean/median retrieval time, LLM generation time, and total latency (seconds)
+- Average & peak Python process RAM (MB)
+
+---
+
+## 🧪 Running Unit Tests
+
+Core non-LLM logic (cleaning, chunking, page preservation, BM25, score fusion, gating, citation audit, refusal detection) can be tested without Ollama running:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+---
+
+## 📁 Project Structure
+
+```
+Document Analyse AI/
+├── app.py                     # Streamlit UI
+├── requirements.txt           # Python dependencies
+├── setup.ps1                  # Windows setup helper
+├── src/
+│   ├── config.py              # Central RAGConfig, model defaults, paths
+│   ├── pdf_processor.py       # PyMuPDF page-by-page extraction + cleaning
+│   ├── chunker.py             # Page-preserving recursive chunker
+│   ├── bm25.py                # Pure-Python Okapi BM25 keyword scorer
+│   ├── vector_store.py        # ChromaDB + Ollama embeddings + hybrid fusion
+│   ├── llm_client.py          # Ollama REST client + grounded prompt + citation audit
+│   ├── rag_pipeline.py        # Orchestrator + relevance gate + RAM/latency metrics
+│   └── sample_pdf.py          # Optional 44-page sample handbook generator
+├── eval/
+│   ├── questions_sample.json  # 25-question template (10 easy, 10 hard, 5 unanswerable)
+│   ├── evaluate.py            # Automated evaluation runner (Pandas CSV + JSON)
+│   └── compare_runs.py        # Side-by-side A/B comparison generator
+├── docs/
+│   ├── INTERVIEW_GUIDE.md     # Plain-English walkthrough of every design decision
+│   └── PITCH_SCRIPT.md        # 3-minute pitch script + demo flow
+└── tests/
+    └── test_pipeline.py       # Unit tests for core pipeline logic
+```
+
+---
+
+## 🔐 Privacy Note
+
+- Uploaded PDFs and ChromaDB vectors stay strictly inside `data/` (gitignored).
+- Zero external LLM or embedding API calls are made — only local `http://127.0.0.1:11434`.

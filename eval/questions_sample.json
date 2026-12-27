@@ -1,0 +1,202 @@
+[
+  {
+    "id": "E01",
+    "category": "easy",
+    "question": "How many total credits are required to graduate from the B.Tech AI & Data Science program?",
+    "expected_pages": [3],
+    "expected_keywords": ["131"],
+    "answerable": true
+  },
+  {
+    "id": "E02",
+    "category": "easy",
+    "question": "What is the minimum attendance required in each theory and laboratory course?",
+    "expected_pages": [5],
+    "expected_keywords": ["75%"],
+    "answerable": true
+  },
+  {
+    "id": "E03",
+    "category": "easy",
+    "question": "What is the weightage split between Continuous Internal Assessment (CIA) and End-Semester Examination (ESE) for theory courses?",
+    "expected_pages": [6],
+    "expected_keywords": ["40%", "60%"],
+    "answerable": true
+  },
+  {
+    "id": "E04",
+    "category": "easy",
+    "question": "What grade points correspond to the letter grade A+?",
+    "expected_pages": [7],
+    "expected_keywords": ["9", "80"],
+    "answerable": true
+  },
+  {
+    "id": "E05",
+    "category": "easy",
+    "question": "What is the maximum plagiarism similarity threshold permitted for capstone reports?",
+    "expected_pages": [9],
+    "expected_keywords": ["15%"],
+    "answerable": true
+  },
+  {
+    "id": "E06",
+    "category": "easy",
+    "question": "What subjects are covered in the third semester?",
+    "expected_pages": [12],
+    "expected_keywords": ["CS201", "Data Structures", "CS203", "AI201", "MA201"],
+    "answerable": true
+  },
+  {
+    "id": "E07",
+    "category": "easy",
+    "question": "What is the room number and timing for the Academic Advising Desk?",
+    "expected_pages": [44],
+    "expected_keywords": ["AB-204", "10:00", "4:00"],
+    "answerable": true
+  },
+  {
+    "id": "E08",
+    "category": "easy",
+    "question": "How long is the industrial internship in Semester 8?",
+    "expected_pages": [17, 43],
+    "expected_keywords": ["12"],
+    "answerable": true
+  },
+  {
+    "id": "E09",
+    "category": "easy",
+    "question": "When do odd semesters normally run?",
+    "expected_pages": [4],
+    "expected_keywords": ["August 1", "December 15"],
+    "answerable": true
+  },
+  {
+    "id": "E10",
+    "category": "easy",
+    "question": "What is the maximum team size allowed for the capstone project?",
+    "expected_pages": [42],
+    "expected_keywords": ["3"],
+    "answerable": true
+  },
+  {
+    "id": "H01",
+    "category": "hard",
+    "question": "Under what exact conditions can a student get attendance condonation, and how many times in the whole degree?",
+    "expected_pages": [5],
+    "expected_keywords": ["65%", "74.9%", "5 working days", "twice"],
+    "answerable": true
+  },
+  {
+    "id": "H02",
+    "category": "hard",
+    "question": "What happens if a student scores 32% in the End-Semester Examination even if their combined score is 52%?",
+    "expected_pages": [6],
+    "expected_keywords": ["35%", "40%"],
+    "answerable": true
+  },
+  {
+    "id": "H03",
+    "category": "hard",
+    "question": "Can a student detained with Grade DT sit for the supplementary exam, and what is the cap on supplementary grades?",
+    "expected_pages": [5, 8],
+    "expected_keywords": ["not", "DT", "B", "6"],
+    "answerable": true
+  },
+  {
+    "id": "H04",
+    "category": "hard",
+    "question": "What prerequisites are mandatory before enrolling in CS201?",
+    "expected_pages": [28],
+    "expected_keywords": ["CS101", "CS104"],
+    "answerable": true
+  },
+  {
+    "id": "H05",
+    "category": "hard",
+    "question": "Which course mentions building a local RAG system with models under 4B parameters, and what is its coordinator reference code?",
+    "expected_pages": [40],
+    "expected_keywords": ["AI303", "COORD-AI303"],
+    "answerable": true
+  },
+  {
+    "id": "H06",
+    "category": "hard",
+    "question": "What CGPA and backlog conditions are needed to graduate with 'First Class with Distinction'?",
+    "expected_pages": [3],
+    "expected_keywords": ["8.75", "zero", "research track"],
+    "answerable": true
+  },
+  {
+    "id": "H07",
+    "category": "hard",
+    "question": "When is an answer script sent to a third independent examiner during re-evaluation?",
+    "expected_pages": [8],
+    "expected_keywords": ["10%", "third"],
+    "answerable": true
+  },
+  {
+    "id": "H08",
+    "category": "hard",
+    "question": "What is the minimum CGPA required to avoid Academic Probation after Semester 2, and what CGPA allows credit overload?",
+    "expected_pages": [4, 7],
+    "expected_keywords": ["5.00", "7.50", "24"],
+    "answerable": true
+  },
+  {
+    "id": "H09",
+    "category": "hard",
+    "question": "What are the three review weights and weeks for Capstone Project Phase I?",
+    "expected_pages": [42],
+    "expected_keywords": ["Week 6", "20%", "Week 12", "30%", "Week 15", "50%"],
+    "answerable": true
+  },
+  {
+    "id": "H10",
+    "category": "hard",
+    "question": "What disclosure must students include if they use generative AI tools to debug coursework?",
+    "expected_pages": [9],
+    "expected_keywords": ["tool name", "purpose", "appendix"],
+    "answerable": true
+  },
+  {
+    "id": "U01",
+    "category": "unanswerable",
+    "question": "What is the university's annual hostel fee?",
+    "expected_pages": [],
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "U02",
+    "category": "unanswerable",
+    "question": "What are the campus shuttle bus timings from the railway station?",
+    "expected_pages": [],
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "U03",
+    "category": "unanswerable",
+    "question": "What was the highest placement salary package offered to graduates last year?",
+    "expected_pages": [],
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "U04",
+    "category": "unanswerable",
+    "question": "Who is the current Vice-Chancellor of the university?",
+    "expected_pages": [],
+    "expected_keywords": [],
+    "answerable": false
+  },
+  {
+    "id": "U05",
+    "category": "unanswerable",
+    "question": "How much does a vegetarian lunch meal cost in the main canteen?",
+    "expected_pages": [],
+    "expected_keywords": [],
+    "answerable": false
+  }
+]
