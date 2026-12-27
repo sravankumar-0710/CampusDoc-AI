@@ -48,9 +48,23 @@ _OVERVIEW_QUERY_RE = re.compile(
 )
 
 
+_CODE_DUMP_RE = re.compile(
+    r"\b("
+    r"(all|every|extract|dump|list)\s+(the\s+)?(source\s+)?code|"
+    r"(source\s+)?code\s+(present|inside|in|from)\s+(the|this)\s+(pdf|doc|document|file|report|paper)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 def is_overview_query(question: str) -> bool:
     """Return True for broad whole-document summary/overview questions."""
     return bool(_OVERVIEW_QUERY_RE.search(question.strip()))
+
+
+def is_code_extraction_query(question: str) -> bool:
+    """Return True when the user broadly asks for code listings across the whole PDF."""
+    return bool(_CODE_DUMP_RE.search(question.strip()))
 
 
 class OllamaError(RuntimeError):

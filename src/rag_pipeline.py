@@ -16,6 +16,7 @@ from .llm_client import (
     OllamaClient,
     OllamaStatus,
     extract_cited_pages,
+    is_code_extraction_query,
     is_overview_query,
     is_refusal_response,
 )
@@ -210,6 +211,67 @@ class CampusRAGPipeline:
             raise ValueError("Question cannot be empty.")
 
         t_start = time.perf_counter()
+
+        # Broad whole-PDF code extraction uses code-density detection instead of prose search
+        if is_code_extraction_query(cleaned_q):
+            code_chunks, total_code, code_pages = self.vector_store.find_code_chunks(
+                collection_name,
+                max_chunks=max(self.config.top_k, 8),
+            )
+            t_ret = time.perf_counter() - t_start
+            if not code_chunks:
+                return RAGResponse(
+                    question=cleaned_q,
+                    answer=NOT_FOUND_RESPONSE,
+                    sources=[],
+                    cited_pages=[],
+                    unverified_citations=[],
+                    is_refusal=True,
+                    metrics=RAGMetrics(
+                        retrieval_time_sec=round(t_ret, 3),
+                        generation_time_sec=0.0,
+                        total_time_sec=round(t_ret, 3),
+                        process_ram_mb=round(current_process_ram_mb(), 1),
+                        top_vector_score=0.0,
+                        top_combined_score=0.0,
+                        gated_out=False,
+                    ),
+                    config=self.config.to_dict(),
+                )
+
+            page_span = (
+                f"pages {code_pages[0]}–{code_pages[-1]}"
+                if len(code_pages) > 1
+                else f"page {code_pages[0]}"
+            )
+            lines = [
+                f"Found **{total_code} code sections** across **{page_span}**. "
+                f"Because small local models cannot fit every page of code into one reply, "
+                f"here are the **{len(code_chunks)} densest code excerpts** verbatim "
+                "(ask about a specific function, class, or topic to pull others):"
+            ]
+            cited = sorted({c.page_number for c in code_chunks})
+            for chunk in code_chunks:
+                lines.append(f"\n**[Page {chunk.page_number}]**\n```\n{chunk.text.strip()}\n```")
+            return RAGResponse(
+                question=cleaned_q,
+                answer="\n".join(lines),
+                sources=code_chunks,
+                cited_pages=cited,
+                unverified_citations=[],
+                is_refusal=False,
+                metrics=RAGMetrics(
+                    retrieval_time_sec=round(t_ret, 3),
+                    generation_time_sec=0.0,
+                    total_time_sec=round(t_ret, 3),
+                    process_ram_mb=round(current_process_ram_mb(), 1),
+                    top_vector_score=0.0,
+                    top_combined_score=max(c.combined_score for c in code_chunks),
+                    gated_out=False,
+                ),
+                config=self.config.to_dict(),
+            )
+
         overview_mode = is_overview_query(cleaned_q)
         if overview_mode:
             # Whole-document summary: sample representative chunks across the PDF

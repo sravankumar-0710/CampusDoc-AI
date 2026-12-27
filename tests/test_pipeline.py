@@ -13,6 +13,7 @@ from src.llm_client import (
     build_user_prompt,
     estimate_param_warning,
     extract_cited_pages,
+    is_code_extraction_query,
     is_overview_query,
     is_refusal_response,
 )
@@ -157,6 +158,12 @@ class TestGatingAndCitations(unittest.TestCase):
         self.assertFalse(is_overview_query("What is the university's hostel fee?"))
         self.assertFalse(is_overview_query("What is the minimum attendance?"))
         self.assertNotIn(NOT_FOUND_RESPONSE, OVERVIEW_SYSTEM_PROMPT)
+
+    def test_code_extraction_query_detection(self):
+        self.assertTrue(is_code_extraction_query("give me all the code present inside the pdf"))
+        self.assertTrue(is_code_extraction_query("extract source code from the document"))
+        self.assertFalse(is_code_extraction_query("give me the FileSnippetStore code"))
+        self.assertFalse(is_code_extraction_query("What is the minimum attendance?"))
 
     def test_collection_name_and_prompt(self):
         cfg = RAGConfig()

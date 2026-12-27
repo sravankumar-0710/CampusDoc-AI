@@ -395,6 +395,67 @@ class CampusVectorStore:
             )
         return chunks
 
+    def find_code_chunks(
+        self,
+        collection_name: str,
+        max_chunks: int = 8,
+    ) -> tuple[list[RetrievedChunk], int, list[int]]:
+        """Find chunks containing actual source code using language-agnostic code density.
+
+        Vector/BM25 search for "all the code" matches prose mentioning the word "code"
+        (like bibliographies) rather than real code blocks. Counting structural syntax
+        tokens works across Python, Java, JS/TS, C/C++, and SQL.
+
+        Returns:
+            (selected_chunks, total_code_chunk_count, all_matching_pages)
+        """
+        import re as _re
+
+        code_pattern = _re.compile(
+            r"(\bdef\s+\w+\s*\(|\bclass\s+\w+|\bimport\s+[\w.]+|\bfrom\s+[\w.]+\s+import\b|"
+            r"\bfunction\s+\w*\s*\(|\bpublic\s+(static\s+)?(class|void|int|String)\b|"
+            r"\bconst\s+\w+\s*=|\blet\s+\w+\s*=|#include\s*<|\bSELECT\s+.+\s+FROM\b|"
+            r"\breturn\b|=>|;\s*$|[{}\[\]])",
+            _re.MULTILINE,
+        )
+
+        all_ids, all_docs, all_metas, _ = self._get_bm25_bundle(collection_name)
+        scored: list[tuple[int, int, int, int]] = []  # (hits, -page, -chunk_idx, idx)
+        for i, doc in enumerate(all_docs):
+            hits = len(code_pattern.findall(doc))
+            # Require at least 4 structural code markers so prose with "[1]" isn't counted
+            if hits >= 4:
+                meta = all_metas[i]
+                page = int(meta.get("page_number", 0))
+                cidx = int(meta.get("chunk_index", 0))
+                scored.append((hits, -page, -cidx, i))
+
+        if not scored:
+            return [], 0, []
+
+        all_pages = sorted({-p for _, p, _, _ in scored})
+        total_found = len(scored)
+        # Rank highest code density first, then present chosen snippets in document page order
+        top_chosen = sorted(scored, reverse=True)[:max_chunks]
+        top_chosen.sort(key=lambda t: (-t[1], -t[2]))
+
+        chunks: list[RetrievedChunk] = []
+        for hits, _, _, i in top_chosen:
+            meta = all_metas[i]
+            chunks.append(
+                RetrievedChunk(
+                    chunk_id=all_ids[i],
+                    page_number=int(meta.get("page_number", 0)),
+                    text=all_docs[i],
+                    vector_score=0.0,
+                    bm25_score=0.0,
+                    combined_score=round(min(1.0, hits / 20.0), 3),
+                    heading_hint=str(meta.get("heading_hint", "")),
+                    file_name=str(meta.get("file_name", "")),
+                )
+            )
+        return chunks, total_found, all_pages
+
     def list_collections(self) -> list[dict]:
         """List persisted document collections with chunk counts and metadata."""
         out: list[dict] = []

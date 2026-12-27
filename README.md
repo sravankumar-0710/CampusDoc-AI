@@ -147,13 +147,22 @@ Document Analyse AI/
 ├── eval/
 │   ├── questions_sample.json  # 25-question template (10 easy, 10 hard, 5 unanswerable)
 │   ├── evaluate.py            # Automated evaluation runner (Pandas CSV + JSON)
-│   └── compare_runs.py        # Side-by-side A/B comparison generator
-├── docs/
-│   ├── INTERVIEW_GUIDE.md     # Plain-English walkthrough of every design decision
-│   └── PITCH_SCRIPT.md        # 3-minute pitch script + demo flow
+│   ├── compare_runs.py        # Side-by-side A/B comparison generator
+│   └── results/               # Saved CSV/JSON runs & BENCHMARK_REPORT.md
+├── sample_docs/
+│   └── AI_DS_Academic_Handbook_Sample.pdf  # 44-page demo handbook
 └── tests/
     └── test_pipeline.py       # Unit tests for core pipeline logic
 ```
+
+---
+
+## 🛠️ Troubleshooting
+
+- **Ollama shows "offline" in the sidebar:** Run `ollama serve` in a terminal (or open the Ollama desktop app) and verify with `ollama list` that both `qwen2.5:3b` and `nomic-embed-text` appear.
+- **Valid questions return "I couldn't find this information":** Open **Retrieval & grounding** in the sidebar and either lower **Min cosine similarity** (e.g., `0.48` → `0.35`) or toggle **Relevance gate** OFF so every question goes straight to Ollama.
+- **Slow first answer:** Ollama loads `qwen2.5:3b` into memory on the first question (`~10–20s`); subsequent questions run in **`~2–4s`** on a 4 GB GPU.
+- **Scanned PDFs:** PyMuPDF reads selectable text only — image-only scanned PDFs need OCR first.
 
 ---
 
