@@ -13,8 +13,10 @@ import psutil
 from .chunker import chunk_document
 from .config import NOT_FOUND_RESPONSE, RAGConfig
 from .llm_client import (
+    GroundingAudit,
     OllamaClient,
     OllamaStatus,
+    audit_grounding,
     extract_cited_pages,
     is_code_extraction_query,
     is_overview_query,
@@ -44,6 +46,8 @@ class IndexedDocument:
     from_cache: bool
     index_time_sec: float
     config_signature: str
+    ocr_pages: list[int] = field(default_factory=list)
+    ocr_warning: str = ""
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,8 @@ class RAGResponse:
     is_refusal: bool
     metrics: RAGMetrics
     config: dict = field(default_factory=dict)
+    lexical_overlap: float = 1.0
+    unsupported_numbers: list[str] = field(default_factory=list)
 
 
 def current_process_ram_mb() -> float:
@@ -120,11 +126,12 @@ class CampusRAGPipeline:
         source: Union[str, Path, bytes],
         file_name: str | None = None,
         overwrite: bool = False,
+        enable_ocr: bool = True,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> tuple[IndexedDocument, ProcessedDocument]:
         """Extract, chunk, embed, and store a PDF locally (cached by content hash)."""
         t0 = time.perf_counter()
-        doc = extract_pdf(source, file_name=file_name)
+        doc = extract_pdf(source, file_name=file_name, enable_ocr=enable_ocr)
         sig = self.config.signature()
         col_name = make_collection_name(doc.doc_id, sig)
 
@@ -143,6 +150,8 @@ class CampusRAGPipeline:
                     from_cache=True,
                     index_time_sec=round(time.perf_counter() - t0, 3),
                     config_signature=sig,
+                    ocr_pages=doc.ocr_pages,
+                    ocr_warning=doc.ocr_warning,
                 ),
                 doc,
             )
@@ -153,10 +162,10 @@ class CampusRAGPipeline:
             chunk_overlap=self.config.chunk_overlap,
         )
         if not chunks:
-            raise ValueError(
-                "No extractable text was found in this PDF. "
-                "If it is a scanned image PDF, OCR is required first."
-            )
+            msg = "No extractable text was found in this PDF."
+            if doc.ocr_warning:
+                msg = f"{msg} {doc.ocr_warning}"
+            raise ValueError(msg)
 
         doc_meta = {
             "doc_id": doc.doc_id,
@@ -166,6 +175,7 @@ class CampusRAGPipeline:
             "chunk_size": self.config.chunk_size,
             "chunk_overlap": self.config.chunk_overlap,
             "embed_model": self.config.embed_model,
+            "ocr_pages": doc.ocr_pages,
         }
 
         chunk_count = self.vector_store.index_chunks(
@@ -189,6 +199,8 @@ class CampusRAGPipeline:
                 from_cache=False,
                 index_time_sec=round(time.perf_counter() - t0, 3),
                 config_signature=sig,
+                ocr_pages=doc.ocr_pages,
+                ocr_warning=doc.ocr_warning,
             ),
             doc,
         )
@@ -245,10 +257,10 @@ class CampusRAGPipeline:
                 else f"page {code_pages[0]}"
             )
             lines = [
-                f"Found **{total_code} code sections** across **{page_span}**. "
-                f"Because small local models cannot fit every page of code into one reply, "
-                f"here are the **{len(code_chunks)} densest code excerpts** verbatim "
-                "(ask about a specific function, class, or topic to pull others):"
+                f"Detected **{total_code} code-like chunk(s)** (syntax heuristic) across **{page_span}**. "
+                f"Showing the **{len(code_chunks)} highest-density excerpt(s)** verbatim "
+                "— this may not include every line of code in the PDF. "
+                "Ask for a specific function, class, or topic to retrieve other snippets."
             ]
             cited = sorted({c.page_number for c in code_chunks})
             for chunk in code_chunks:
@@ -325,17 +337,14 @@ class CampusRAGPipeline:
         total_t = time.perf_counter() - t_start
 
         refused = is_refusal_response(answer)
-        retrieved_pages = {c.page_number for c in chunks}
-        all_cited = extract_cited_pages(answer)
-        verified_cited = [p for p in all_cited if p in retrieved_pages]
-        unverified = [p for p in all_cited if p not in retrieved_pages]
+        audit = audit_grounding(answer, chunks) if not refused else GroundingAudit([], [], 1.0, [])
 
         return RAGResponse(
             question=cleaned_q,
             answer=answer if answer else NOT_FOUND_RESPONSE,
             sources=chunks,
-            cited_pages=[] if refused else verified_cited,
-            unverified_citations=[] if refused else unverified,
+            cited_pages=[] if refused else audit.verified_pages,
+            unverified_citations=[] if refused else audit.unverified_pages,
             is_refusal=refused,
             metrics=RAGMetrics(
                 retrieval_time_sec=round(t_retrieval, 3),
@@ -347,4 +356,6 @@ class CampusRAGPipeline:
                 gated_out=False,
             ),
             config=self.config.to_dict(),
+            lexical_overlap=audit.lexical_overlap,
+            unsupported_numbers=audit.unsupported_numbers,
         )

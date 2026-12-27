@@ -24,6 +24,13 @@ DEFAULT_LLM_MODEL = os.getenv("CAMPUSDOC_LLM_MODEL", "qwen2.5:3b")
 DEFAULT_EMBED_MODEL = os.getenv("CAMPUSDOC_EMBED_MODEL", "nomic-embed-text")
 DEFAULT_OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 
+# Single source of truth for the default relevance threshold (cosine similarity).
+# Heuristic tuned for nomic-embed-text; calibrate per document/model when evaluating.
+DEFAULT_MIN_SIMILARITY = 0.50
+
+# Version tag included in vector cache signatures; bump if chunking logic changes
+CHUNKER_VERSION = "v1"
+
 # Exact refusal phrase required when the document lacks the answer
 NOT_FOUND_RESPONSE = "I couldn't find this information in the uploaded document."
 
@@ -46,7 +53,7 @@ class RAGConfig:
     retrieval_mode: str = "hybrid"  # "vector" | "hybrid"
     vector_weight: float = 0.65  # used in hybrid mode
     bm25_weight: float = 0.35  # used in hybrid mode
-    min_similarity: float = 0.48  # balanced cosine similarity threshold for nomic-embed-text
+    min_similarity: float = DEFAULT_MIN_SIMILARITY  # shared default from config.py
     use_relevance_gate: bool = True
 
     # Generation
@@ -58,9 +65,15 @@ class RAGConfig:
     chroma_dir: Path = field(default_factory=lambda: CHROMA_DIR)
 
     def signature(self) -> str:
-        """Short string identifying chunking + embedding settings for cache keys."""
+        """Cache key identifying embedding + chunking settings ONLY.
+
+        `llm_model`, `ollama_host`, `retrieval_mode`, `top_k`, and `temperature`
+        are intentionally excluded so switching chat models or tuning retrieval
+        reuses the existing ChromaDB vectors without expensive re-embedding.
+        Bump `CHUNKER_VERSION` whenever chunking logic itself changes.
+        """
         safe_embed = self.embed_model.replace(":", "_").replace("/", "_")
-        return f"cs{self.chunk_size}_co{self.chunk_overlap}_{safe_embed}"
+        return f"{CHUNKER_VERSION}_cs{self.chunk_size}_co{self.chunk_overlap}_{safe_embed}"
 
     def to_dict(self) -> dict:
         return {

@@ -1,15 +1,16 @@
-# 🎓 CampusDoc AI
+# CampusDoc AI
 
-**A private, 100% local AI document assistant for university PDFs — built with Retrieval-Augmented Generation (RAG), exact page citations, and anti-hallucination guardrails.**
+**A local-first AI document assistant for university PDFs — built with Retrieval-Augmented Generation (RAG), exact page citations, optional local OCR, and grounding checks.**
 
-Everything runs on your own machine (no OpenAI/cloud APIs, no documents leaving your laptop).
+Uploaded PDFs and vector indexes stay strictly on your own machine at runtime (no cloud LLM or embedding API calls). *(Note: this public GitHub repository contains only source code, tests, evaluation artifacts, and a synthetic sample PDF — never your uploaded documents.)*
 
 ---
 
 ## ✨ Features
 
-- **100% Local & Private**: Powered by **Ollama** running **`qwen2.5:3b`** (`<4B` parameters) and **`nomic-embed-text`** embeddings locally.
-- **Exact Page Citations**: Uses **PyMuPDF** with page-preserving chunking so every retrieved passage maps cleanly to one exact PDF page number.
+- **Local-first & offline-capable**: Powered by **Ollama** running **`qwen2.5:3b`** (`<4B` parameters) and **`nomic-embed-text`** embeddings locally on `127.0.0.1:11434`.
+- **Exact Page Citations + Grounding Audit**: Uses **PyMuPDF** with page-preserving chunking, verifies inline `[Page X]` references against retrieved sources, and runs a heuristic lexical + numeric overlap check to flag unsupported numbers.
+- **Optional Local OCR**: Automatically detects scanned/image-only pages and runs **Tesseract OCR** via PyMuPDF when Tesseract is installed locally (otherwise displays clear install instructions).
 - **Hybrid Retrieval (Vector + BM25)**: Combines **ChromaDB** cosine similarity (semantic meaning) with pure-Python **Okapi BM25** (exact course codes like `CS201`, rule numbers like `Rule 3.2`).
 - **Anti-Hallucination Guardrails**:
   - Configurable **relevance gate** refuses to call the LLM if no retrieved passage is close enough.
@@ -77,9 +78,46 @@ python -m src.sample_pdf
 streamlit run app.py
 ```
 
+### macOS / Linux setup
+```bash
+chmod +x setup.sh && ./setup.sh
+# Or manually:
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# Install Ollama: https://ollama.com/download (or on macOS: brew install ollama)
+ollama serve &
+ollama pull qwen2.5:3b
+ollama pull nomic-embed-text
+
+# Optional: enable local OCR for scanned PDFs
+# macOS: brew install tesseract
+# Ubuntu/Debian: sudo apt install tesseract-ocr
+
+streamlit run app.py
+```
+
+*Note on code extraction:* Broad prompts like *"show me the source code"* use a syntax-density heuristic (covering Python, Java, JS/TS, C/C++, Go, Rust, SQL, and shell scripts) to surface the densest code-like chunks verbatim. It is capped at `max(top_k, 8)` excerpts and is best demonstrated on code-heavy lab reports/PDFs (the bundled university handbook contains academic regulations, not source code).
+
+### Optional Windows OCR
+```powershell
+winget install --id UB-Mannheim.TesseractOCR -e
+```
+
 ---
 
-## 📊 Evaluation (25 Questions + A/B Comparison)
+## End-to-end Ollama smoke test
+
+Run this quick check after installing Ollama and pulling both models to verify embeddings, ChromaDB storage, retrieval, LLM generation, and grounded refusal end-to-end:
+
+```powershell
+python -c "from src.config import RAGConfig; from src.rag_pipeline import CampusRAGPipeline; p=CampusRAGPipeline(RAGConfig()); idx,_=p.index_pdf('sample_docs/AI_DS_Academic_Handbook_Sample.pdf'); r1=p.ask(idx.collection_name,'What is the minimum attendance requirement?'); r2=p.ask(idx.collection_name,'What is the university hostel fee?'); print('Answerable:', r1.answer, '| cited:', r1.cited_pages, '| refusal:', r1.is_refusal); print('Unanswerable:', r2.answer, '| refusal:', r2.is_refusal)"
+```
+
+---
+
+## Evaluation (25 Questions + A/B Comparison)
 
 A starter 25-question benchmark (**10 easy, 10 hard, 5 unanswerable**) is provided at `eval/questions_sample.json` for the sample 44-page handbook. For your official submission, replace or duplicate it with questions tied to your real public 40+ page university PDF.
 
@@ -162,7 +200,8 @@ Document Analyse AI/
 - **Ollama shows "offline" in the sidebar:** Run `ollama serve` in a terminal (or open the Ollama desktop app) and verify with `ollama list` that both `qwen2.5:3b` and `nomic-embed-text` appear.
 - **Valid questions return "I couldn't find this information":** Open **Retrieval & grounding** in the sidebar and either lower **Min cosine similarity** (e.g., `0.48` → `0.35`) or toggle **Relevance gate** OFF so every question goes straight to Ollama.
 - **Slow first answer:** Ollama loads `qwen2.5:3b` into memory on the first question (`~10–20s`); subsequent questions run in **`~2–4s`** on a 4 GB GPU.
-- **Scanned PDFs:** PyMuPDF reads selectable text only — image-only scanned PDFs need OCR first.
+- **Scanned PDFs:** Install Tesseract OCR (`UB-Mannheim.TesseractOCR` on Windows, `tesseract-ocr` on Linux, `tesseract` on macOS) and re-index the PDF to extract text locally.
+- **Relevance threshold calibration:** The default `min_similarity` (`0.50` in `src/config.py`) is a heuristic tuned for `nomic-embed-text`. Adjust it per PDF/embedding model in the sidebar or pass `--min-similarity` to `eval/evaluate.py`.
 
 ---
 

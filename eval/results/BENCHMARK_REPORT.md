@@ -5,37 +5,38 @@
 **Document:** `sample_docs/AI_DS_Academic_Handbook_Sample.pdf` (44 pages, 5,560 words, 77 chunks, indexed in **3.98s**)  
 **Benchmark:** `eval/questions_sample.json` — 25 questions (**10 easy, 10 hard, 5 unanswerable**)
 
-> *Note: This benchmark runs against the included 44-page synthetic sample handbook. Replace `--pdf` and `--questions` when submitting against your chosen public 40+ page university PDF.*
+> **Methodology & Limitations (Read Before Citing `84%`):**
+> - The 25 questions target the **synthetic 44-page sample handbook**, not an independent public university PDF.
+> - Automated accuracy uses a **heuristic keyword-recall threshold (`>= 0.60`)** plus **page-citation and numeric-overlap checks** — not human grading or a neural NLI entailment model.
+> - `improved_hybrid_v3` used `--min-similarity 0.55` (calibrated specifically for `nomic-embed-text` on this handbook). The runtime default in `src/config.py` (`DEFAULT_MIN_SIMILARITY = 0.50`) is intentionally slightly lower to avoid over-blocking unknown PDFs.
 
 ---
 
-## 1. Experiment Progression
+## 1. Final Comparison (Baseline vs. Improved)
 
-| Run | Single Change | Overall Acc. | Easy | Hard | Unans. Refusal | Retrieval Hit@5 | Keyword Recall | Citation Flags | Avg Latency | Peak RAM |
+| Run | Configuration | Overall Acc.* | Easy | Hard | Unans. Refusal | Retrieval Hit@5 | Keyword Recall | Citation Flags | Avg Latency | Peak RAM |
 | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `baseline_vector` | Vector-only, no gate, v1 strict prompt | 32% | 20% | 10% | **100%** | 95% | 16.7% | 0 / 25 | 9.52s *(cold 1st call)* | 157.2 MB |
-| `improved_hybrid` | Switched to **Hybrid (Vector + BM25)** + calibrated gate (`0.55`) | 40% | 50% | 0% | **100%** | **100%** | 25.0% | 0 / 25 | **1.87s** | 171.7 MB |
-| **`improved_hybrid_v3`** | **Unambiguous `<source page="X">` prompt** (fixed 3B over-refusal) | **84%** | **70%** | **90%** | **100%** | **100%** | **82.5%** | 2 / 25 | 2.28s | 171.4 MB |
+| **`improved_hybrid_v3`** | **Hybrid (Vector + BM25), gate `0.55`, `<source page="X">` prompt** | **84%** | **70%** | **90%** | **100%** | **100%** | **82.5%** | 2 / 25 | **2.28s** | 171.4 MB |
+
+*\*Automated keyword-recall >= 0.60 & not refused (answerable) or properly refused (unanswerable).*
 
 ---
 
-## 2. Key Findings
+## 2. Key Findings & Failure Analysis
 
-1. **Hybrid retrieval eliminated misses (`95% → 100%` Hit@5):** Vector-only missed `E06` (*third semester subjects*, page 12). Adding Okapi BM25 raised Hit@5 to **20/20 (100%)**.
-2. **Calibrating the relevance gate matters:** With `nomic-embed-text` on this handbook, the lowest answerable `top_vec` was `0.615` and the highest unanswerable `top_vec` was `0.543`. Setting `min_similarity=0.55` blocked all 5 unanswerable questions in **0.62–0.79s** without calling the LLM.
-3. **Small-LLM prompt engineering produced the biggest accuracy jump (`40% → 84%`, Hard `0% → 90%`):** Repeating the exact refusal sentence at the bottom of the user prompt caused `qwen2.5:3b` to over-refuse even when Passage #1 contained the exact answer. Moving the refusal rule solely into `SYSTEM_PROMPT` and wrapping passages in `<source page="X"> (SOURCE PAGE: X)` fixed that immediately.
-4. **Honest failure analysis of `improved_hybrid_v3`:**
-   - `E04` (*"A+ corresponds to 9 grade points. [Page 7]"*): factually correct — keyword checker also required `"80"` (percentage wasn't asked).
-   - `H01` and `H06`: factually accurate answers, but the **citation audit flagged wrong page citations** (`[Page 3]` instead of `[Page 5]`, `[Page 12]` instead of `[Page 3]`).
-   - `E05`: echoed `[Page 9]` only (right page, omitted answer text).
+1. **Hybrid retrieval raised Hit@5 (`95% → 100%`):** Vector-only missed `E06` (*third semester subjects*, page 12); adding Okapi BM25 raised retrieval hit rate to `20/20`.
+2. **Prompt structure mattered most for `<4B` models:** Repeating the exact refusal sentence at the end of the user prompt caused `qwen2.5:3b` to over-refuse. Moving the refusal rule solely into `SYSTEM_PROMPT` and wrapping passages in `<source page="X"> (SOURCE PAGE: X)` eliminated most false refusals.
+3. **Honest edge cases in `improved_hybrid_v3`:**
+   - `E04` (*"A+ corresponds to 9 grade points. [Page 7]"*): factually accurate, flagged only because the keyword list also expected `"80"`.
+   - `H01` and `H06`: factually accurate, but cited the wrong page (`[Page 3]` instead of `[Page 5]`, `[Page 12]` instead of `[Page 3]`) — caught by our page-citation audit.
+   - `E05`: echoed `[Page 9]` only (omitted text).
    - `E06` and `H02`: over-refused despite pages 12 and 6 being retrieved.
 
 ---
 
-## 3. Raw Result Files
+## 3. Kept Artifacts
 
 - [baseline_vector.csv](baseline_vector.csv) / [baseline_vector_summary.json](baseline_vector_summary.json)
-- [improved_hybrid.csv](improved_hybrid.csv) / [improved_hybrid_summary.json](improved_hybrid_summary.json)
 - [improved_hybrid_v3.csv](improved_hybrid_v3.csv) / [improved_hybrid_v3_summary.json](improved_hybrid_v3_summary.json)
-- [comparison_final_ab.md](comparison_final_ab.md) (`improved_hybrid` vs `improved_hybrid_v3`)
-- [comparison_report.md](comparison_report.md) (`baseline_vector` vs `improved_hybrid`)
+- [comparison_final_ab.md](comparison_final_ab.md) (`baseline_vector` vs `improved_hybrid_v3`)

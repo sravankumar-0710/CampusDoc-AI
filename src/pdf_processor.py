@@ -7,10 +7,37 @@ layouts, and runs 100% locally with zero external API calls.
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import re
-from dataclasses import dataclass
+import shutil
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Union
+
+logger = logging.getLogger(__name__)
+
+
+def find_tesseract_binary() -> str | None:
+    """Locate the local Tesseract OCR executable, if installed."""
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    for candidate in (
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        "/usr/bin/tesseract",
+        "/usr/local/bin/tesseract",
+        "/opt/homebrew/bin/tesseract",
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def is_tesseract_available() -> bool:
+    """Return True if local Tesseract OCR is installed and accessible."""
+    return find_tesseract_binary() is not None
 
 
 @dataclass(frozen=True)
@@ -36,6 +63,8 @@ class ProcessedDocument:
     total_words: int
     likely_scanned: bool
     pages: list[PageContent]
+    ocr_pages: list[int] = field(default_factory=list)
+    ocr_warning: str = ""
 
 
 def compute_doc_id(pdf_bytes: bytes) -> str:
@@ -63,15 +92,40 @@ def clean_page_text(raw_text: str) -> str:
     return cleaned.strip()
 
 
-def extract_pdf(source: Union[str, Path, bytes], file_name: str | None = None) -> ProcessedDocument:
+def _ocr_page_with_pymupdf(page, language: str = "eng", dpi: int = 200) -> str:
+    """Run local Tesseract OCR on a single PyMuPDF page."""
+    tess_bin = find_tesseract_binary()
+    if tess_bin:
+        # Help PyMuPDF locate tessdata on Windows when not in PATH
+        tess_dir = str(Path(tess_bin).parent)
+        if tess_dir not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = f"{tess_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        tessdata_dir = Path(tess_bin).parent / "tessdata"
+        if tessdata_dir.exists() and not os.environ.get("TESSDATA_PREFIX"):
+            os.environ["TESSDATA_PREFIX"] = str(tessdata_dir)
+    tp = page.get_textpage_ocr(language=language, dpi=dpi, full=True)
+    return page.get_text("text", textpage=tp)
+
+
+def extract_pdf(
+    source: Union[str, Path, bytes],
+    file_name: str | None = None,
+    enable_ocr: bool = True,
+    ocr_language: str = "eng",
+) -> ProcessedDocument:
     """Extract cleaned text page-by-page from a PDF path or raw bytes.
+
+    For mostly-empty (likely scanned) pages, automatically runs local OCR via
+    PyMuPDF + Tesseract when `enable_ocr=True` and Tesseract is installed.
 
     Args:
         source: File path to a PDF or raw PDF bytes (e.g. from Streamlit uploader).
         file_name: Optional display filename when passing raw bytes.
+        enable_ocr: Attempt local OCR on scanned/image-only pages.
+        ocr_language: Tesseract language code (default: "eng").
 
     Returns:
-        ProcessedDocument containing per-page text and document statistics.
+        ProcessedDocument containing per-page text, OCR metadata, and statistics.
     """
     if isinstance(source, (str, Path)):
         path = Path(source)
@@ -90,6 +144,10 @@ def extract_pdf(source: Union[str, Path, bytes], file_name: str | None = None) -
 
     doc_id = compute_doc_id(pdf_bytes)
     pages: list[PageContent] = []
+    ocr_pages: list[int] = []
+    ocr_warning = ""
+    tess_ready = enable_ocr and is_tesseract_available()
+    saw_empty_page = False
 
     try:
         import pymupdf
@@ -107,6 +165,21 @@ def extract_pdf(source: Union[str, Path, bytes], file_name: str | None = None) -
             # "text" preserves reading order using PyMuPDF's layout heuristics
             raw_text = page.get_text("text")
             cleaned = clean_page_text(raw_text)
+
+            if len(cleaned) < 30:
+                saw_empty_page = True
+                if tess_ready:
+                    try:
+                        ocr_raw = _ocr_page_with_pymupdf(page, language=ocr_language)
+                        ocr_cleaned = clean_page_text(ocr_raw)
+                        if len(ocr_cleaned) > len(cleaned):
+                            cleaned = ocr_cleaned
+                            ocr_pages.append(idx)
+                    except Exception as exc:
+                        logger.warning("OCR failed on page %d of %s: %s", idx, resolved_name, exc)
+                        if not ocr_warning:
+                            ocr_warning = f"OCR failed on page {idx}: {exc}"
+
             char_count = len(cleaned)
             word_count = len(cleaned.split()) if cleaned else 0
             pages.append(
@@ -122,8 +195,16 @@ def extract_pdf(source: Union[str, Path, bytes], file_name: str | None = None) -
     non_empty_pages = sum(1 for p in pages if not p.is_mostly_empty)
     total_chars = sum(p.char_count for p in pages)
     total_words = sum(p.word_count for p in pages)
-    # Heuristic: if >70% of pages have almost no extractable text, it's probably scanned
+    # Heuristic: if >70% of pages still have almost no extractable text, it's probably scanned
     likely_scanned = (non_empty_pages / total_pages) < 0.30
+
+    if saw_empty_page and likely_scanned and enable_ocr and not tess_ready:
+        ocr_warning = (
+            "Scanned pages detected, but Tesseract OCR is not installed locally. "
+            "Install it (`winget install --id UB-Mannheim.TesseractOCR -e`, "
+            "`sudo apt install tesseract-ocr`, or `brew install tesseract`) "
+            "to enable automatic local OCR."
+        )
 
     return ProcessedDocument(
         doc_id=doc_id,
@@ -134,4 +215,6 @@ def extract_pdf(source: Union[str, Path, bytes], file_name: str | None = None) -
         total_words=total_words,
         likely_scanned=likely_scanned,
         pages=pages,
+        ocr_pages=ocr_pages,
+        ocr_warning=ocr_warning,
     )

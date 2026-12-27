@@ -28,6 +28,7 @@ import pandas as pd
 from src.config import (
     DEFAULT_EMBED_MODEL,
     DEFAULT_LLM_MODEL,
+    DEFAULT_MIN_SIMILARITY,
     DEFAULT_OLLAMA_HOST,
     EVAL_RESULTS_DIR,
     RAGConfig,
@@ -99,6 +100,8 @@ def evaluate_run(
                 "retrieved_pages": retrieved_pages,
                 "cited_pages": resp.cited_pages,
                 "unverified_citations": resp.unverified_citations,
+                "unsupported_numbers": resp.unsupported_numbers,
+                "lexical_overlap": resp.lexical_overlap,
                 "retrieval_hit": retrieval_hit,
                 "keyword_recall": round(kw_score, 3) if kw_score is not None else None,
                 "is_refusal": resp.is_refusal,
@@ -145,6 +148,13 @@ def evaluate_run(
         else None,
         "hallucination_count": int(df["is_hallucination"].sum()),
         "hallucination_rate": round(float(df["is_hallucination"].mean()), 4),
+        "avg_lexical_overlap": round(float(answerable_df["lexical_overlap"].mean()), 4)
+        if len(answerable_df) and "lexical_overlap" in answerable_df
+        else None,
+        "unsupported_number_flags": int(df["unsupported_numbers"].apply(bool).sum())
+        if "unsupported_numbers" in df
+        else 0,
+        "scoring_note": "Automated keyword-recall >= 0.60 plus page-citation & numeric-overlap heuristics; not human-graded NLI.",
         "avg_total_time_sec": round(float(df["total_time_sec"].mean()), 3),
         "median_total_time_sec": round(float(df["total_time_sec"].median()), 3),
         "avg_retrieval_time_sec": round(float(df["retrieval_time_sec"].mean()), 3),
@@ -178,7 +188,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--chunk-overlap", type=int, default=150)
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--retrieval-mode", choices=["vector", "hybrid"], default="hybrid")
-    parser.add_argument("--min-similarity", type=float, default=0.55)
+    parser.add_argument("--min-similarity", type=float, default=DEFAULT_MIN_SIMILARITY)
     parser.add_argument("--no-gate", action="store_true", help="Disable relevance threshold gate.")
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--overwrite-index", action="store_true")

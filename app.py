@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
 import uuid
 
@@ -17,6 +18,7 @@ import streamlit as st
 from src.config import (
     DEFAULT_EMBED_MODEL,
     DEFAULT_LLM_MODEL,
+    DEFAULT_MIN_SIMILARITY,
     DEFAULT_OLLAMA_HOST,
     EVAL_RESULTS_DIR,
     NOT_FOUND_RESPONSE,
@@ -26,7 +28,9 @@ from src.config import (
 )
 from src.llm_client import OllamaError, estimate_param_warning
 from src.rag_pipeline import CampusRAGPipeline, IndexedDocument
-from src.vector_store import OllamaEmbeddingError
+from src.vector_store import OllamaEmbeddingError, VectorStoreError
+
+logger = logging.getLogger(__name__)
 
 st.set_page_config(
     page_title="CampusDoc AI — Local university document assistant",
@@ -109,8 +113,8 @@ def load_benchmark_summaries() -> list[dict]:
     for path in sorted(EVAL_RESULTS_DIR.glob("*_summary.json")):
         try:
             summaries.append(json.loads(path.read_text(encoding="utf-8")))
-        except Exception:
-            continue
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Skipping unreadable benchmark summary %s: %s", path.name, exc)
     return summaries
 
 
@@ -138,7 +142,11 @@ def switch_document(item: dict, config: RAGConfig) -> None:
 
 
 def delete_cached_document(pipeline: CampusRAGPipeline, col_name: str) -> None:
-    pipeline.vector_store.delete_collection(col_name)
+    try:
+        pipeline.vector_store.delete_collection(col_name)
+    except VectorStoreError as exc:
+        st.session_state.last_store_error = str(exc)
+        return
     active = st.session_state.indexed_doc
     if active and active.collection_name == col_name:
         st.session_state.indexed_doc = None
@@ -195,10 +203,10 @@ def render_sidebar() -> tuple[RAGConfig, CampusRAGPipeline, bool]:
                 "Min cosine similarity",
                 min_value=0.10,
                 max_value=0.80,
-                value=0.48,
+                value=DEFAULT_MIN_SIMILARITY,
                 step=0.02,
                 disabled=not use_gate,
-                help="Lower this if a valid question on a dense PDF gets blocked.",
+                help="Heuristic default for nomic-embed-text; calibrate per PDF/embedding model.",
             )
             temperature = st.slider("LLM temperature", 0.0, 0.7, 0.1, 0.05)
 
@@ -272,8 +280,15 @@ def render_sidebar() -> tuple[RAGConfig, CampusRAGPipeline, bool]:
                 width="stretch",
             )
 
+        if store_err := st.session_state.pop("last_store_error", None):
+            st.error(store_err, title="Vector store error")
+
         # Cached local document library
-        cached_cols = pipeline.vector_store.list_collections()
+        try:
+            cached_cols = pipeline.vector_store.list_collections()
+        except VectorStoreError as exc:
+            st.error(str(exc), title="Vector store error")
+            cached_cols = []
         if cached_cols:
             st.caption(f"Local library ({len(cached_cols)})")
             with st.container(gap="xsmall"):
@@ -358,6 +373,8 @@ def render_assistant_message(msg: dict) -> None:
     is_refusal = msg.get("is_refusal", False)
     cited_pages = msg.get("cited_pages", [])
     unverified = msg.get("unverified_citations", [])
+    unsupported_nums = msg.get("unsupported_numbers", [])
+    lexical_overlap = msg.get("lexical_overlap")
     metrics = msg.get("metrics", {})
     sources = msg.get("sources", [])
 
@@ -392,7 +409,12 @@ def render_assistant_message(msg: dict) -> None:
                     type="step",
                     state="complete",
                 ):
-                    st.caption(f"Process RAM: `{metrics['process_ram_mb']:.0f} MB`")
+                    overlap_txt = (
+                        f" · Lexical overlap: `{lexical_overlap * 100:.0f}%`"
+                        if lexical_overlap is not None and not is_refusal
+                        else ""
+                    )
+                    st.caption(f"Process RAM: `{metrics['process_ram_mb']:.0f} MB`{overlap_txt}")
 
     # Status pill row + answer
     with st.container(horizontal=True, gap="xsmall"):
@@ -410,6 +432,14 @@ def render_assistant_message(msg: dict) -> None:
             f"The model mentioned page(s) {', '.join(str(p) for p in unverified)}, "
             "which were not among the retrieved passages.",
             title="Citation audit warning",
+            icon=":material/warning:",
+        )
+
+    if unsupported_nums and not is_refusal:
+        st.warning(
+            f"Number(s) not found verbatim in retrieved passages: "
+            f"`{', '.join(unsupported_nums)}`. Please double-check against the sources.",
+            title="Fact audit warning (lexical check)",
             icon=":material/warning:",
         )
 
@@ -522,9 +552,18 @@ def render_chat_tab(
             height="stretch",
         )
 
+    if active_doc.ocr_pages:
+        st.caption(
+            f":material/document_scanner: Local OCR extracted text from {len(active_doc.ocr_pages)} "
+            f"scanned page(s): {', '.join(str(p) for p in active_doc.ocr_pages[:15])}"
+        )
+
     if active_doc.likely_scanned:
+        warn_body = active_doc.ocr_warning or (
+            "Very little selectable text was found in this PDF. Install Tesseract OCR to enable local OCR."
+        )
         st.warning(
-            "Very little selectable text was found in this PDF. OCR may be needed first.",
+            warn_body,
             title="Possibly scanned document",
             icon=":material/document_scanner:",
         )
@@ -599,6 +638,8 @@ def render_chat_tab(
             "content": resp.answer or NOT_FOUND_RESPONSE,
             "cited_pages": resp.cited_pages,
             "unverified_citations": resp.unverified_citations,
+            "unsupported_numbers": resp.unsupported_numbers,
+            "lexical_overlap": resp.lexical_overlap,
             "is_refusal": resp.is_refusal,
             "sources": [
                 {

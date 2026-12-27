@@ -6,10 +6,11 @@ import unittest
 
 from src.bm25 import BM25Index, tokenize
 from src.chunker import chunk_document, chunk_page
-from src.config import NOT_FOUND_RESPONSE, RAGConfig
+from src.config import CHUNKER_VERSION, DEFAULT_MIN_SIMILARITY, NOT_FOUND_RESPONSE, RAGConfig
 from src.llm_client import (
     OVERVIEW_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
+    audit_grounding,
     build_user_prompt,
     estimate_param_warning,
     extract_cited_pages,
@@ -35,6 +36,21 @@ class TestPDFCleaning(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
         self.assertEqual(len(a), 12)
+
+    def test_scanned_pdf_surfaces_ocr_warning_when_tesseract_missing(self):
+        from unittest.mock import patch
+        import pymupdf
+        from src.pdf_processor import extract_pdf
+
+        pdf = pymupdf.open()
+        pdf.new_page()  # blank / image-only style page
+        pdf_bytes = pdf.tobytes()
+        pdf.close()
+
+        with patch("src.pdf_processor.is_tesseract_available", return_value=False):
+            doc = extract_pdf(pdf_bytes, file_name="scan.pdf", enable_ocr=True)
+        self.assertTrue(doc.likely_scanned)
+        self.assertIn("Tesseract OCR", doc.ocr_warning)
 
 
 class TestChunker(unittest.TestCase):
@@ -162,8 +178,29 @@ class TestGatingAndCitations(unittest.TestCase):
     def test_code_extraction_query_detection(self):
         self.assertTrue(is_code_extraction_query("give me all the code present inside the pdf"))
         self.assertTrue(is_code_extraction_query("extract source code from the document"))
+        self.assertTrue(is_code_extraction_query("show me the source code"))
+        self.assertTrue(is_code_extraction_query("give me the source code"))
         self.assertFalse(is_code_extraction_query("give me the FileSnippetStore code"))
         self.assertFalse(is_code_extraction_query("What is the minimum attendance?"))
+
+    def test_grounding_audit_flags_unsupported_numbers_and_pages(self):
+        chunks = [self._chunk(5, 0.85, "Minimum attendance is 75% in each theory course.")]
+        ans = "Minimum attendance is 75% [Page 5], or 99% under special policy [Page 12]."
+        audit = audit_grounding(ans, chunks)
+        self.assertEqual(audit.verified_pages, [5])
+        self.assertEqual(audit.unverified_pages, [12])
+        self.assertIn("99%", audit.unsupported_numbers)
+        self.assertNotIn("75%", audit.unsupported_numbers)
+        self.assertGreater(audit.lexical_overlap, 0.3)
+
+    def test_config_signature_includes_chunker_version_and_excludes_llm(self):
+        c1 = RAGConfig(llm_model="qwen2.5:3b", retrieval_mode="hybrid")
+        c2 = RAGConfig(llm_model="llama3.2:3b", retrieval_mode="vector")
+        c3 = RAGConfig(chunk_size=600)
+        self.assertTrue(c1.signature().startswith(CHUNKER_VERSION))
+        self.assertEqual(c1.signature(), c2.signature())
+        self.assertNotEqual(c1.signature(), c3.signature())
+        self.assertEqual(c1.min_similarity, DEFAULT_MIN_SIMILARITY)
 
     def test_collection_name_and_prompt(self):
         cfg = RAGConfig()

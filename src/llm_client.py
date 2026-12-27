@@ -51,6 +51,7 @@ _OVERVIEW_QUERY_RE = re.compile(
 _CODE_DUMP_RE = re.compile(
     r"\b("
     r"(all|every|extract|dump|list)\s+(the\s+)?(source\s+)?code|"
+    r"(show|give|get|find|pull)\s+(me\s+)?(the\s+)?source\s+code|"
     r"(source\s+)?code\s+(present|inside|in|from)\s+(the|this)\s+(pdf|doc|document|file|report|paper)"
     r")\b",
     re.IGNORECASE,
@@ -177,6 +178,77 @@ def is_refusal_response(answer: str) -> bool:
         "no information about",
     )
     return any(phrase in normalized for phrase in refusal_phrases)
+
+
+_NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?")
+_WORD_RE = re.compile(r"[a-z0-9]{3,}")
+_AUDIT_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+        "have", "has", "had", "not", "but", "can", "will", "into", "about", "more",
+        "page", "pages", "document", "uploaded", "source", "sources", "based", "states",
+        "according", "following", "also", "such", "may", "must", "only", "under",
+        "per", "all", "its", "their", "your", "there", "which", "when", "where",
+    }
+)
+
+
+@dataclass(frozen=True)
+class GroundingAudit:
+    """Heuristic lexical grounding & citation audit for a generated answer.
+
+    NOTE: This is a fast lexical/numeric check against retrieved source text,
+    NOT a neural NLI entailment model. It flags unsupported numbers and low
+    term overlap so users can inspect claims critically.
+    """
+
+    verified_pages: list[int]
+    unverified_pages: list[int]
+    lexical_overlap: float  # [0, 1] fraction of answer content words in retrieved sources
+    unsupported_numbers: list[str]  # numbers in answer absent from retrieved sources
+
+
+def audit_grounding(answer: str, chunks: list[RetrievedChunk]) -> GroundingAudit:
+    """Audit page citations, numeric claims, and content-word overlap vs. sources."""
+    retrieved_pages = {c.page_number for c in chunks}
+    all_cited = extract_cited_pages(answer)
+    verified = [p for p in all_cited if p in retrieved_pages]
+    unverified = [p for p in all_cited if p not in retrieved_pages]
+
+    source_blob = "\n".join(c.text for c in chunks).lower()
+    source_words = set(_WORD_RE.findall(source_blob))
+    # Strip inline [Page X] tags before auditing words and numbers
+    answer_body = _PAGE_CITATION_RE.sub(" ", answer)
+    answer_words = [
+        w for w in _WORD_RE.findall(answer_body.lower()) if w not in _AUDIT_STOPWORDS
+    ]
+    if answer_words:
+        matched = sum(1 for w in answer_words if w in source_words)
+        overlap = round(matched / len(answer_words), 3)
+    else:
+        overlap = 1.0
+
+    source_nums = {n.replace(",", "") for n in _NUMBER_RE.findall(source_blob)}
+    # Also allow cited valid page numbers & single-digit list numbering ("1", "2", ...)
+    unsupported_nums: list[str] = []
+    seen: set[str] = set()
+    for raw_num in _NUMBER_RE.findall(answer_body):
+        norm = raw_num.replace(",", "")
+        if norm in seen:
+            continue
+        seen.add(norm)
+        # Skip single digits like bullet/list numbers "1", "2" unless it's a percentage
+        if len(norm) == 1 and not norm.endswith("%"):
+            continue
+        if norm not in source_nums and norm.rstrip("%") not in {s.rstrip("%") for s in source_nums}:
+            unsupported_nums.append(raw_num)
+
+    return GroundingAudit(
+        verified_pages=verified,
+        unverified_pages=unverified,
+        lexical_overlap=overlap,
+        unsupported_numbers=unsupported_nums,
+    )
 
 
 def estimate_param_warning(model_name: str) -> str | None:

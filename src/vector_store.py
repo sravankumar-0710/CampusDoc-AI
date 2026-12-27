@@ -12,6 +12,7 @@ Design highlights:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,12 @@ import httpx
 from .bm25 import BM25Index
 from .chunker import TextChunk
 from .config import DEFAULT_EMBED_MODEL, DEFAULT_OLLAMA_HOST
+
+logger = logging.getLogger(__name__)
+
+
+class VectorStoreError(RuntimeError):
+    """Raised when ChromaDB encounters a storage, permission, or corruption error."""
 
 
 @dataclass(frozen=True)
@@ -173,11 +180,16 @@ class CampusVectorStore:
     def collection_exists(self, name: str) -> bool:
         try:
             existing = {c.name for c in self.client.list_collections()}
-            if name not in existing:
-                return False
-            return self.client.get_collection(name).count() > 0
-        except Exception:
+        except Exception as exc:
+            logger.exception("Failed to list ChromaDB collections in %s", self.persist_dir)
+            raise VectorStoreError(f"Could not read local vector store ({self.persist_dir}): {exc}") from exc
+        if name not in existing:
             return False
+        try:
+            return self.client.get_collection(name).count() > 0
+        except Exception as exc:
+            logger.exception("Failed to inspect ChromaDB collection '%s'", name)
+            raise VectorStoreError(f"Could not inspect collection '{name}': {exc}") from exc
 
     def get_collection_count(self, name: str) -> int:
         if not self.collection_exists(name):
@@ -200,10 +212,15 @@ class CampusVectorStore:
             return self.client.get_collection(collection_name).count()
 
         if overwrite:
-            try:
-                self.client.delete_collection(collection_name)
-            except Exception:
-                pass
+            existing = {c.name for c in self.client.list_collections()}
+            if collection_name in existing:
+                try:
+                    self.client.delete_collection(collection_name)
+                except Exception as exc:
+                    logger.exception("Failed to delete collection '%s' for overwrite", collection_name)
+                    raise VectorStoreError(
+                        f"Could not overwrite existing collection '{collection_name}': {exc}"
+                    ) from exc
             self._bm25_cache.pop(collection_name, None)
 
         metadata = {"hnsw:space": "cosine"}
@@ -412,9 +429,11 @@ class CampusVectorStore:
         import re as _re
 
         code_pattern = _re.compile(
-            r"(\bdef\s+\w+\s*\(|\bclass\s+\w+|\bimport\s+[\w.]+|\bfrom\s+[\w.]+\s+import\b|"
-            r"\bfunction\s+\w*\s*\(|\bpublic\s+(static\s+)?(class|void|int|String)\b|"
-            r"\bconst\s+\w+\s*=|\blet\s+\w+\s*=|#include\s*<|\bSELECT\s+.+\s+FROM\b|"
+            r"(\basync\s+def\s+\w+\s*\(|\bdef\s+\w+\s*\(|\bclass\s+\w+|\bimport\s+[\w.]+|"
+            r"\bfrom\s+[\w.]+\s+import\b|\bfunction\s+\w*\s*\(|\bexport\s+(default\s+)?(function|class|const)\b|"
+            r"\bpublic\s+(static\s+)?(class|void|int|String)\b|\bfunc\s+\w+\s*\(|\bfn\s+\w+\s*\(|"
+            r"\bconst\s+\w+\s*=|\blet\s+\w+\s*=|#include\s*<|^\s*#!/|"
+            r"\b(SELECT|INSERT\s+INTO|CREATE\s+TABLE|UPDATE)\b|"
             r"\breturn\b|=>|;\s*$|[{}\[\]])",
             _re.MULTILINE,
         )
@@ -458,18 +477,29 @@ class CampusVectorStore:
 
     def list_collections(self) -> list[dict]:
         """List persisted document collections with chunk counts and metadata."""
+        try:
+            collections = self.client.list_collections()
+        except Exception as exc:
+            logger.exception("Failed to list ChromaDB collections in %s", self.persist_dir)
+            raise VectorStoreError(f"Could not list local collections: {exc}") from exc
+
         out: list[dict] = []
-        for col in self.client.list_collections():
+        for col in collections:
             info: dict = {"name": col.name, "count": col.count()}
             meta = col.metadata or {}
             if "doc_info" in meta:
                 try:
                     info["doc_info"] = json.loads(meta["doc_info"])
-                except Exception:
-                    pass
+                except json.JSONDecodeError as exc:
+                    logger.warning("Corrupt doc_info metadata in collection '%s': %s", col.name, exc)
+                    info["doc_info_error"] = str(exc)
             out.append(info)
         return out
 
     def delete_collection(self, name: str) -> None:
-        self.client.delete_collection(name)
+        try:
+            self.client.delete_collection(name)
+        except Exception as exc:
+            logger.exception("Failed to delete ChromaDB collection '%s'", name)
+            raise VectorStoreError(f"Could not delete collection '{name}': {exc}") from exc
         self._bm25_cache.pop(name, None)
