@@ -32,6 +32,15 @@ Instructions:
 4. Put inline citations like [Page 12] at the end of key facts, copying X strictly from each `SOURCE PAGE` header.
 5. Never invent facts, numbers, or names outside the provided sources. If a specific detail was not included in the sampled pages, simply skip it rather than adding a refusal message."""
 
+CRITIQUE_SYSTEM_PROMPT = """You are CampusDoc AI, a careful document-grounded reviewer.
+
+Instructions:
+1. Review the supplied passages for the project's stated limitations, missing controls, risks, and evidence gaps.
+2. Separate limitations explicitly stated in the document from concerns inferred because the document does not show evidence for them. Label inferences as "not demonstrated in the report", not as confirmed defects.
+3. Do not confuse weaknesses of prior or existing systems with weaknesses of the proposed project.
+4. Cite every point with the exact SOURCE PAGE header, using inline citations like [Page 12].
+5. Do not invent implementation details, test results, or vulnerabilities. If the passages do not support a useful critique, say what evidence is missing."""
+
 _PAGE_CITATION_RE = re.compile(r"\[?\b[Pp]ages?\s+(\d{1,4})(?:\s*[-–,]\s*(\d{1,4}))?\]?")
 
 _OVERVIEW_QUERY_RE = re.compile(
@@ -57,6 +66,25 @@ _CODE_DUMP_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CODE_DUMP_BROAD_RE = re.compile(
+    r"\b(all|every|extract|dump|list|show|give|get|find|pull)\b"
+    r".{0,80}\bcode\b.{0,80}\b(pdf|doc|document|file|report|paper)\b",
+    re.IGNORECASE,
+)
+
+_CRITIQUE_QUERY_RE = re.compile(
+    r"\b(flaw|flaws|weakness|weaknesses|limitation|limitations|shortcoming|"
+    r"shortcomings|risk|risks|issue|issues|problem|problems|critique|"
+    r"gaps?|improv(?:e|ement|ements))\b",
+    re.IGNORECASE,
+)
+
+_DOCUMENTED_GAP_RE = re.compile(
+    r"\b(currently|not yet|one major enhancement is|future addition|"
+    r"can be extended with|adding [\w-]+|addition of|would make|would provide)\b",
+    re.IGNORECASE,
+)
+
 
 def is_overview_query(question: str) -> bool:
     """Return True for broad whole-document summary/overview questions."""
@@ -65,7 +93,42 @@ def is_overview_query(question: str) -> bool:
 
 def is_code_extraction_query(question: str) -> bool:
     """Return True when the user broadly asks for code listings across the whole PDF."""
-    return bool(_CODE_DUMP_RE.search(question.strip()))
+    question = question.strip()
+    return bool(
+        _CODE_DUMP_RE.search(question) or _CODE_DUMP_BROAD_RE.search(question)
+    )
+
+
+def is_critique_query(question: str) -> bool:
+    """Return True when a user asks to review limitations, risks, or flaws."""
+    return bool(_CRITIQUE_QUERY_RE.search(question.strip()))
+
+
+def extract_documented_gaps(chunks: list[RetrievedChunk]) -> list[tuple[int, str]]:
+    """Extract explicit current-state and future-work statements with their pages."""
+    findings: list[tuple[int, str]] = []
+    seen: dict[str, int] = {}
+    for chunk in chunks:
+        text = " ".join(chunk.text.split())
+        heading = chunk.heading_hint.strip()
+        if heading and text.casefold().startswith(heading.casefold()):
+            text = text[len(heading):].strip()
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", text):
+            sentence = sentence.strip(" •-\t")
+            if len(sentence.split()) < 6 or not _DOCUMENTED_GAP_RE.search(sentence):
+                continue
+            normalized = re.sub(r"\bmulti[- ]factor\b", "", sentence.casefold())
+            normalized = re.sub(r"[\W_]+", " ", normalized).strip()
+            if normalized in seen:
+                index = seen[normalized]
+                if len(sentence.split()) > len(findings[index][1].split()):
+                    findings[index] = (chunk.page_number, sentence)
+                continue
+            seen[normalized] = len(findings)
+            findings.append((chunk.page_number, sentence))
+            if len(findings) == 8:
+                return findings
+    return findings
 
 
 class OllamaError(RuntimeError):
@@ -109,6 +172,7 @@ def build_user_prompt(
     question: str,
     chunks: list[RetrievedChunk],
     is_overview: bool = False,
+    is_critique: bool = False,
 ) -> str:
     """Build the grounded user message containing only retrieved document context."""
     context = build_context_block(chunks)
@@ -121,6 +185,18 @@ def build_user_prompt(
             "sources above: state what the document is about, list its main sections/topics "
             "with bullet points, and include inline [Page X] citations copied from each "
             "`SOURCE PAGE` header. Do not invent details outside these sources."
+        )
+    if is_critique:
+        return (
+            "DOCUMENT PASSAGES SELECTED FOR PROJECT REVIEW:\n"
+            f"{context}\n\n"
+            f"QUESTION: {question.strip()}\n\n"
+            "Review the project using these passages. Separate limitations explicitly "
+            "admitted by the document from concerns that are simply not demonstrated in "
+            "the report. Do not mistake problems attributed to existing systems for "
+            "problems in this project. Give at most five concise, actionable findings "
+            "and cite each one using the exact SOURCE PAGE number. Do not claim a "
+            "vulnerability is confirmed unless the passages establish it."
         )
     return (
         "DOCUMENT PASSAGES:\n"
@@ -303,15 +379,29 @@ class OllamaClient:
         max_tokens: int = 512,
         num_ctx: int = 4096,
         is_overview: bool = False,
+        is_critique: bool = False,
     ) -> str:
         """Generate a single grounded answer using Ollama's /api/chat endpoint."""
-        sys_prompt = OVERVIEW_SYSTEM_PROMPT if is_overview else SYSTEM_PROMPT
+        if is_overview:
+            sys_prompt = OVERVIEW_SYSTEM_PROMPT
+        elif is_critique:
+            sys_prompt = CRITIQUE_SYSTEM_PROMPT
+        else:
+            sys_prompt = SYSTEM_PROMPT
         payload = {
             "model": self.model,
             "stream": False,
             "messages": [
                 {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": build_user_prompt(question, chunks, is_overview=is_overview)},
+                {
+                    "role": "user",
+                    "content": build_user_prompt(
+                        question,
+                        chunks,
+                        is_overview=is_overview,
+                        is_critique=is_critique,
+                    ),
+                },
             ],
             "options": {
                 "temperature": temperature,

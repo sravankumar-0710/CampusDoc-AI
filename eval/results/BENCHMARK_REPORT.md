@@ -7,19 +7,21 @@
 
 > **Methodology & Limitations (Read Before Citing `84%`):**
 > - The 25 questions target the **synthetic 44-page sample handbook**, not an independent public university PDF.
-> - Automated accuracy uses a **heuristic keyword-recall threshold (`>= 0.60`)** plus **page-citation and numeric-overlap checks** — not human grading or a neural NLI entailment model.
+> - The `84%` shown below is a **historical keyword-recall/refusal score** from an earlier evaluator. Citation and unsupported-number flags were recorded separately and did not affect that score, so it is not the accuracy score produced by the current evaluator.
+> - The current evaluator counts an answerable response as correct only when it is not a refusal, reaches keyword recall `>= 0.60`, cites an expected page (when provided) without unverified citations, and has no unsupported numeric claims. This remains a heuristic, not human grading or neural NLI. Re-run the benchmark to get a score under this updated rule.
 > - `improved_hybrid_v3` used `--min-similarity 0.55` (calibrated specifically for `nomic-embed-text` on this handbook). The runtime default in `src/config.py` (`DEFAULT_MIN_SIMILARITY = 0.50`) is intentionally slightly lower to avoid over-blocking unknown PDFs.
+> - This saved report has not been rerun with the current scoring rule; its accuracy values are retained only as historical results.
 
 ---
 
 ## 1. Final Comparison (Baseline vs. Improved)
 
-| Run | Configuration | Overall Acc.* | Easy | Hard | Unans. Refusal | Retrieval Hit@5 | Keyword Recall | Citation Flags | Avg Latency | Peak RAM |
+| Run | Configuration | Legacy Overall Acc.* | Easy | Hard | Unans. Refusal | Retrieval Hit@5 | Keyword Recall | Citation Flags | Avg Latency | Peak RAM |
 | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `baseline_vector` | Vector-only, no gate, v1 strict prompt | 32% | 20% | 10% | **100%** | 95% | 16.7% | 0 / 25 | 9.52s *(cold 1st call)* | 157.2 MB |
 | **`improved_hybrid_v3`** | **Hybrid (Vector + BM25), gate `0.55`, `<source page="X">` prompt** | **84%** | **70%** | **90%** | **100%** | **100%** | **82.5%** | 2 / 25 | **2.28s** | 171.4 MB |
 
-*\*Automated keyword-recall >= 0.60 & not refused (answerable) or properly refused (unanswerable).*
+*\*Historical scoring rule: keyword recall >= 0.60 & not refused (answerable), or properly refused (unanswerable). It did not gate on citation or numeric flags; do not compare this accuracy directly with current evaluator results.*
 
 ---
 

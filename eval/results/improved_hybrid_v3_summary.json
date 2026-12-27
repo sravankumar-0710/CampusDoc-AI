@@ -17,6 +17,7 @@
     "num_ctx": 4096
   },
   "total_questions": 25,
+  "scoring_note": "Historical run: answerable accuracy used keyword recall >= 0.60 and non-refusal only; citation and unsupported-number flags did not affect is_correct.",
   "overall_accuracy": 0.84,
   "easy_accuracy": 0.7,
   "hard_accuracy": 0.9,

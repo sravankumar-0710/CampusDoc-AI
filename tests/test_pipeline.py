@@ -13,13 +13,15 @@ from src.llm_client import (
     audit_grounding,
     build_user_prompt,
     estimate_param_warning,
+    extract_documented_gaps,
     extract_cited_pages,
     is_code_extraction_query,
+    is_critique_query,
     is_overview_query,
     is_refusal_response,
 )
 from src.pdf_processor import PageContent, ProcessedDocument, clean_page_text, compute_doc_id
-from src.rag_pipeline import passes_relevance_gate
+from src.rag_pipeline import make_index_cache_signature, passes_relevance_gate
 from src.vector_store import RetrievedChunk, fuse_scores, make_collection_name
 
 
@@ -51,6 +53,27 @@ class TestPDFCleaning(unittest.TestCase):
             doc = extract_pdf(pdf_bytes, file_name="scan.pdf", enable_ocr=True)
         self.assertTrue(doc.likely_scanned)
         self.assertIn("Tesseract OCR", doc.ocr_warning)
+
+    def test_scanned_pdf_uses_ocr_text_when_available(self):
+        from unittest.mock import patch
+        import pymupdf
+        from src.pdf_processor import extract_pdf
+
+        pdf = pymupdf.open()
+        pdf.new_page()
+        pdf_bytes = pdf.tobytes()
+        pdf.close()
+        recognized = "OCR recovered enough readable text from this scanned page."
+
+        with (
+            patch("src.pdf_processor.is_tesseract_available", return_value=True),
+            patch("src.pdf_processor._ocr_page_with_pymupdf", return_value=recognized),
+        ):
+            doc = extract_pdf(pdf_bytes, file_name="scan.pdf", enable_ocr=True)
+
+        self.assertEqual(doc.pages[0].text, recognized)
+        self.assertEqual(doc.ocr_pages, [1])
+        self.assertEqual(doc.ocr_warning, "")
 
 
 class TestChunker(unittest.TestCase):
@@ -180,8 +203,38 @@ class TestGatingAndCitations(unittest.TestCase):
         self.assertTrue(is_code_extraction_query("extract source code from the document"))
         self.assertTrue(is_code_extraction_query("show me the source code"))
         self.assertTrue(is_code_extraction_query("give me the source code"))
+        self.assertTrue(is_code_extraction_query("GIVE ME ALL THTE CODE PRESNT IN THE pdf"))
         self.assertFalse(is_code_extraction_query("give me the FileSnippetStore code"))
         self.assertFalse(is_code_extraction_query("What is the minimum attendance?"))
+
+    def test_critique_query_detection(self):
+        self.assertTrue(is_critique_query("TELL ME THE FLAWS IN THIS PROJECT"))
+        self.assertTrue(is_critique_query("What are the security limitations?"))
+        self.assertFalse(is_critique_query("What is the minimum attendance?"))
+
+    def test_extract_documented_gaps_keeps_future_and_current_state_with_page(self):
+        chunks = [
+            self._chunk(
+                51,
+                0.8,
+                "Currently, files are stored on the server in their original form. "
+                "Multi-Factor Authentication (MFA) is another important future addition.",
+            ),
+            self._chunk(
+                14,
+                0.7,
+                "Existing systems have no rate limiting on login attempts. "
+                "SecureVault offers significant scope for future enhancements.",
+            ),
+            self._chunk(51, 0.6, "Authentication (MFA) is another important future addition."),
+        ]
+        self.assertEqual(
+            extract_documented_gaps(chunks),
+            [
+                (51, "Currently, files are stored on the server in their original form."),
+                (51, "Multi-Factor Authentication (MFA) is another important future addition."),
+            ],
+        )
 
     def test_grounding_audit_flags_unsupported_numbers_and_pages(self):
         chunks = [self._chunk(5, 0.85, "Minimum attendance is 75% in each theory course.")]
@@ -210,6 +263,67 @@ class TestGatingAndCitations(unittest.TestCase):
         prompt = build_user_prompt("What is attendance?", [self._chunk(5, 0.8, "75% attendance")])
         self.assertIn("SOURCE PAGE: 5", prompt)
         self.assertIn(NOT_FOUND_RESPONSE, SYSTEM_PROMPT)
+
+
+class TestOCRCacheSignature(unittest.TestCase):
+    def test_signature_changes_for_each_text_extraction_setting(self):
+        baseline = make_index_cache_signature("config", True, "eng", False)
+        self.assertNotEqual(
+            baseline,
+            make_index_cache_signature("config", False, "eng", False),
+        )
+        self.assertNotEqual(
+            baseline,
+            make_index_cache_signature("config", True, "deu", False),
+        )
+        self.assertNotEqual(
+            baseline,
+            make_index_cache_signature("config", True, "eng", True),
+        )
+        self.assertEqual(
+            baseline,
+            make_index_cache_signature("config", True, "eng", False),
+        )
+
+
+class TestBenchmarkScoring(unittest.TestCase):
+    def test_answerable_accuracy_requires_grounded_answer_and_expected_citation(self):
+        from eval.evaluate import answerable_answer_is_correct, citation_is_valid
+
+        cited_pages = [5]
+        unverified_citations: list[int] = []
+        expected_pages = {5}
+        citation_valid = citation_is_valid(
+            cited_pages, unverified_citations, expected_pages
+        )
+        self.assertTrue(citation_valid)
+        self.assertTrue(
+            answerable_answer_is_correct(
+                is_refusal=False,
+                keyword_score=0.8,
+                citation_valid=citation_valid,
+                unsupported_numbers=[],
+            )
+        )
+        self.assertFalse(
+            citation_is_valid([3], [], expected_pages)
+        )
+        self.assertFalse(
+            answerable_answer_is_correct(
+                is_refusal=False,
+                keyword_score=1.0,
+                citation_valid=True,
+                unsupported_numbers=["99%"],
+            )
+        )
+        self.assertFalse(
+            answerable_answer_is_correct(
+                is_refusal=False,
+                keyword_score=1.0,
+                citation_valid=False,
+                unsupported_numbers=[],
+            )
+        )
 
 
 if __name__ == "__main__":

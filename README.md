@@ -16,7 +16,7 @@ Uploaded PDFs and vector indexes stay strictly on your own machine at runtime (n
   - Configurable **relevance gate** refuses to call the LLM if no retrieved passage is close enough.
   - Strict grounded prompt forces the exact fallback: *"I couldn't find this information in the uploaded document."*
   - **Citation audit** flags any page number mentioned by the LLM that wasn't actually in the retrieved context.
-- **Persistent Local Cache**: Indexed PDFs are fingerprinted by SHA-256 hash so re-loading the same document is instant.
+- **Persistent Local Cache**: Indexed PDFs are fingerprinted by content, chunking/embedding settings, and OCR settings (enabled state, language, and local Tesseract availability), so changing OCR setup re-indexes instead of reusing incompatible text.
 - **Built-in Telemetry & Evaluation**: Tracks retrieval time, LLM time, total latency, and process RAM (`psutil`) in both the Streamlit UI and `eval/evaluate.py` (with A/B comparison via `eval/compare_runs.py`).
 
 ---
@@ -130,6 +130,7 @@ python -m eval.evaluate `
   --questions eval/questions_sample.json `
   --run-name baseline_vector `
   --retrieval-mode vector `
+  --min-similarity 0.55 `
   --no-gate
 
 # Run B (Improved): Hybrid (Vector + BM25) retrieval with relevance gate
@@ -137,7 +138,8 @@ python -m eval.evaluate `
   --pdf sample_docs/AI_DS_Academic_Handbook_Sample.pdf `
   --questions eval/questions_sample.json `
   --run-name improved_hybrid `
-  --retrieval-mode hybrid
+  --retrieval-mode hybrid `
+  --min-similarity 0.55
 
 # Compare both runs side-by-side and generate a markdown report
 python -m eval.compare_runs `
@@ -147,12 +149,14 @@ python -m eval.compare_runs `
 ```
 
 Metrics recorded automatically in `eval/results/`:
-- Overall, Easy, and Hard accuracy (keyword recall >= 60% & not refused)
+- Overall, Easy, and Hard accuracy. An answerable response must be non-refusal, reach 60% keyword recall, cite an expected page (when provided) with no unverified citations, and contain no unsupported numeric claims; unanswerable questions must be refused. This is a heuristic, not human-graded entailment.
 - Unanswerable refusal rate
 - Retrieval hit rate `@top_k`
-- **Hallucination rate** (answering unanswerables OR citing non-retrieved page numbers)
+- **Hallucination rate** (answering unanswerables, citing non-retrieved pages, or making unsupported numeric claims)
 - Mean/median retrieval time, LLM generation time, and total latency (seconds)
 - Average & peak Python process RAM (MB)
+
+The checked-in benchmark results predate this stricter accuracy rule and are labeled as historical; rerun both commands to produce comparable results under the current evaluator.
 
 ---
 
@@ -200,7 +204,8 @@ Document Analyse AI/
 - **Ollama shows "offline" in the sidebar:** Run `ollama serve` in a terminal (or open the Ollama desktop app) and verify with `ollama list` that both `qwen2.5:3b` and `nomic-embed-text` appear.
 - **Valid questions return "I couldn't find this information":** Open **Retrieval & grounding** in the sidebar and either lower **Min cosine similarity** (e.g., `0.48` → `0.35`) or toggle **Relevance gate** OFF so every question goes straight to Ollama.
 - **Slow first answer:** Ollama loads `qwen2.5:3b` into memory on the first question (`~10–20s`); subsequent questions run in **`~2–4s`** on a 4 GB GPU.
-- **Scanned PDFs:** Install Tesseract OCR (`UB-Mannheim.TesseractOCR` on Windows, `tesseract-ocr` on Linux, `tesseract` on macOS) and re-index the PDF to extract text locally.
+- **Scanned PDFs:** Install Tesseract OCR (`UB-Mannheim.TesseractOCR` on Windows, `tesseract-ocr` on Linux, `tesseract` on macOS), then reopen or upload the PDF again to extract text locally.
+- **OCR cache changes:** Re-upload or reopen the PDF after changing OCR enablement, language, or Tesseract installation; the cache key now distinguishes those extraction settings automatically.
 - **Relevance threshold calibration:** The default `min_similarity` (`0.50` in `src/config.py`) is a heuristic tuned for `nomic-embed-text`. Adjust it per PDF/embedding model in the sidebar or pass `--min-similarity` to `eval/evaluate.py`.
 
 ---

@@ -415,7 +415,7 @@ class CampusVectorStore:
     def find_code_chunks(
         self,
         collection_name: str,
-        max_chunks: int = 8,
+        max_chunks: int | None = 8,
     ) -> tuple[list[RetrievedChunk], int, list[int]]:
         """Find chunks containing actual source code using language-agnostic code density.
 
@@ -455,7 +455,9 @@ class CampusVectorStore:
         all_pages = sorted({-p for _, p, _, _ in scored})
         total_found = len(scored)
         # Rank highest code density first, then present chosen snippets in document page order
-        top_chosen = sorted(scored, reverse=True)[:max_chunks]
+        top_chosen = sorted(scored, reverse=True)
+        if max_chunks is not None:
+            top_chosen = top_chosen[:max_chunks]
         top_chosen.sort(key=lambda t: (-t[1], -t[2]))
 
         chunks: list[RetrievedChunk] = []

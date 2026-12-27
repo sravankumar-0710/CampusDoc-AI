@@ -1,5 +1,7 @@
 # Evaluation Comparison: `baseline_vector` vs `improved_hybrid_v3`
 
+> Historical run artifacts. The reported accuracy used the earlier keyword-recall/refusal-only score; citation and unsupported-number flags were separate. Current evaluator results use stricter grounding requirements and should be produced by rerunning both commands.
+
 | Metric                    |   baseline_vector |   improved_hybrid_v3 |   Delta (B - A) | Outcome   |
 |:--------------------------|------------------:|---------------------:|----------------:|:----------|
 | Overall Accuracy          |            0.32   |                0.84  |          0.52   | improved  |

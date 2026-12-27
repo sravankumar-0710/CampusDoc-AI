@@ -13,7 +13,7 @@ Examples:
     # Improved: hybrid (vector + BM25) search with relevance gate
     python -m eval.evaluate --pdf sample_docs/AI_DS_Academic_Handbook_Sample.pdf \
         --questions eval/questions_sample.json --run-name improved_hybrid \
-        --retrieval-mode hybrid
+        --retrieval-mode hybrid --min-similarity 0.55
 """
 
 from __future__ import annotations
@@ -43,6 +43,35 @@ def keyword_recall(answer: str, expected_keywords: list[str]) -> float:
     lower = answer.lower()
     hits = sum(1 for kw in expected_keywords if kw.lower() in lower)
     return hits / len(expected_keywords)
+
+
+def citation_is_valid(
+    cited_pages: list[int],
+    unverified_citations: list[int],
+    expected_pages: set[int],
+) -> bool:
+    """Require a verified citation, matching expected pages when they are known."""
+    return (
+        bool(cited_pages)
+        and not unverified_citations
+        and (not expected_pages or bool(expected_pages.intersection(cited_pages)))
+    )
+
+
+def answerable_answer_is_correct(
+    *,
+    is_refusal: bool,
+    keyword_score: float,
+    citation_valid: bool,
+    unsupported_numbers: list[str],
+) -> bool:
+    """Score answerable responses on recall and grounding, not keyword recall alone."""
+    return (
+        not is_refusal
+        and keyword_score >= 0.60
+        and citation_valid
+        and not unsupported_numbers
+    )
 
 
 def evaluate_run(
@@ -77,12 +106,26 @@ def evaluate_run(
             bool(expected_pages.intersection(retrieved_pages)) if answerable and expected_pages else None
         )
         kw_score = keyword_recall(resp.answer, expected_kws) if answerable else None
+        citation_valid = (
+            citation_is_valid(
+                resp.cited_pages,
+                resp.unverified_citations,
+                expected_pages,
+            )
+            if answerable
+            else None
+        )
 
         if answerable:
-            # Considered accurate if not refused and at least 60% of key facts appear
-            is_correct = (not resp.is_refusal) and ((kw_score or 0.0) >= 0.60)
-            # Hallucination check on answerable questions: cited non-retrieved page numbers
-            is_hallucination = len(resp.unverified_citations) > 0
+            is_correct = answerable_answer_is_correct(
+                is_refusal=resp.is_refusal,
+                keyword_score=kw_score or 0.0,
+                citation_valid=bool(citation_valid),
+                unsupported_numbers=resp.unsupported_numbers,
+            )
+            is_hallucination = (
+                bool(resp.unverified_citations) or bool(resp.unsupported_numbers)
+            )
         else:
             # Unanswerable: must refuse! Answering with facts is a hallucination.
             is_correct = resp.is_refusal
@@ -104,6 +147,8 @@ def evaluate_run(
                 "lexical_overlap": resp.lexical_overlap,
                 "retrieval_hit": retrieval_hit,
                 "keyword_recall": round(kw_score, 3) if kw_score is not None else None,
+                "citation_valid": citation_valid,
+                "unsupported_numbers_clear": not resp.unsupported_numbers if answerable else None,
                 "is_refusal": resp.is_refusal,
                 "is_correct": is_correct,
                 "is_hallucination": is_hallucination,
@@ -154,7 +199,11 @@ def evaluate_run(
         "unsupported_number_flags": int(df["unsupported_numbers"].apply(bool).sum())
         if "unsupported_numbers" in df
         else 0,
-        "scoring_note": "Automated keyword-recall >= 0.60 plus page-citation & numeric-overlap heuristics; not human-graded NLI.",
+        "scoring_note": (
+            "Answerable: non-refusal, keyword recall >= 0.60, at least one verified "
+            "citation (on an expected page when provided), and no unsupported numeric "
+            "claims. Unanswerable: correct refusal. Heuristic, not human-graded NLI."
+        ),
         "avg_total_time_sec": round(float(df["total_time_sec"].mean()), 3),
         "median_total_time_sec": round(float(df["total_time_sec"].median()), 3),
         "avg_retrieval_time_sec": round(float(df["retrieval_time_sec"].mean()), 3),
